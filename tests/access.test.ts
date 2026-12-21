@@ -30,6 +30,11 @@ describe("signing in", () => {
     expect(await checkPassword("correct horse", "1.1.1.1")).toBe("ok");
   });
 
+  it("judges at most ten guesses, even when hundreds arrive at once", async () => {
+    const answers = await Promise.all(Array.from({ length: 60 }, () => checkPassword("guess", "1.1.1.1")));
+    expect(answers.filter((a) => a === "wrong").length).toBeLessThanOrEqual(10);
+  });
+
   it("never lets anyone in when no password is configured", async () => {
     vi.stubEnv("APP_PASSWORD", "");
     expect(await checkPassword("", "1.1.1.1")).toBe("wrong");
@@ -49,12 +54,13 @@ describe("signing in", () => {
 });
 
 describe("alerts", () => {
-  async function fakeNtfy(answers: number[]) {
+  async function fakeNtfy(answers: number[], delay = 0) {
     const seen: { topic: string; title: string }[] = [];
     const server = createServer(async (req, res) => {
       let body = "";
       for await (const chunk of req) body += chunk;
       seen.push(JSON.parse(body));
+      await new Promise((resolve) => setTimeout(resolve, delay));
       res.writeHead(answers.shift() ?? 200).end();
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -71,6 +77,16 @@ describe("alerts", () => {
     await sendDueAlerts();
     ntfy.close();
     expect(ntfy.seen).toEqual([expect.objectContaining({ topic: "topic", title: "Refund failed" })]);
+  });
+
+  it("does not hold a database lock while the alert service is slow", async () => {
+    const ntfy = await fakeNtfy([], 400);
+    await queueAlert("a", "Refund failed", "Order PG1");
+    const sending = sendDueAlerts();
+    await vi.waitFor(() => expect(ntfy.seen).toHaveLength(1));
+    expect(await query(`select count(*) as n from pg_stat_activity where datname = current_database() and state = 'idle in transaction'`)).toEqual([{ n: 0 }]);
+    await sending;
+    ntfy.close();
   });
 
   it("keeps an alert that failed and sends it when it is next due", async () => {
