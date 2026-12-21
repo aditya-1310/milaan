@@ -562,7 +562,8 @@ export function reconcile(allFacts: Facts, options: { period: string; asOf?: str
       });
   }
   if (facts.refunds.length) {
-    const refundedOrders = new Set(facts.refunds.map((r) => orderNear(r.orderId, r.at)));
+    // The store's status is as of its export, so a refund made after the day we look back to still accounts for it.
+    const refundedOrders = new Set(allFacts.refunds.map((r) => orderNear(r.orderId, r.at)));
     for (const order of orders) {
       if (!/refunded$/.test(order.financialStatus) || refundedOrders.has(order)) continue;
       const partly = order.financialStatus !== "refunded";

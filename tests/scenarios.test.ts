@@ -302,6 +302,13 @@ describe("refunds and disputes", () => {
     expect(flags(m.close())).toEqual([["REFUND_MISSING", order.orderId, payment.paymentId, 500_00]]);
   });
 
+  it("does not call a refund missing when looking back to a day before it was made", () => {
+    const m = month();
+    m.refund(m.prepaid("2026-11-08", 600_00).payment, "2026-11-09");
+    m.refund(m.prepaid("2026-11-10", 500_00, { financialStatus: "refunded" }).payment, "2026-11-20");
+    expect(run(m.close(), "2026-11-15").exceptions.map((e) => e.type)).not.toContain("REFUND_MISSING");
+  });
+
   it("flags a refund marked processed that no payout deducted", () => {
     const m = month();
     const { order, payment } = m.prepaid("2026-11-10", 500_00, { financialStatus: "refunded" });
