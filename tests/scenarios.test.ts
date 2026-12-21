@@ -1,0 +1,386 @@
+import { describe, expect, it } from "vitest";
+import { reconcile } from "@/domain/reconcile";
+import type { Facts } from "@/domain/facts";
+import { Month, noon } from "./support/month";
+
+const PERIOD = "2026-11";
+
+function run(facts: Facts, asOf?: string) {
+  const result = reconcile(facts, { period: PERIOD, asOf });
+  expect(result.walk.difference, "the walk must always tie out").toBe(0);
+  return result;
+}
+
+const flags = (facts: Facts) => run(facts).exceptions.map((e) => [e.type, e.orderId, e.paymentId, e.amount]);
+
+/** A healthy background so coverage (how far each file reaches) is never what is being tested. */
+function month() {
+  const m = new Month();
+  for (const gateway of ["razorpay", "cashfree"]) {
+    m.prepaid("2026-11-02", 999_00, { gateway });
+    m.prepaid("2026-11-30", 499_00, { gateway });
+  }
+  m.remit(m.cod("2026-11-02", 700_00));
+  m.remit(m.cod("2026-11-28", 700_00));
+  return m;
+}
+
+describe("a clean month", () => {
+  it("raises nothing", () => expect(flags(month().close())).toEqual([]));
+
+  it("adds up", () => {
+    const { walk } = run(month().close());
+    expect(walk.expected).toBe(2 * (999_00 + 499_00) + 2 * 700_00);
+    expect(walk.missing).toBe(0);
+    expect(walk.received).toBe(walk.expected - walk.fees);
+  });
+});
+
+describe("customer payments", () => {
+  it("ignores a failed attempt that was retried successfully", () => {
+    const m = month();
+    const order = m.order("2026-11-10", 500_00);
+    m.pay(order, { status: "failed" });
+    m.settle(m.pay(order, { at: order.placedAt + 120_000 }));
+    expect(flags(m.close())).toEqual([]);
+  });
+
+  it("flags an order marked paid whose only attempts failed", () => {
+    const m = month();
+    const order = m.order("2026-11-10", 500_00);
+    m.pay(order, { status: "failed" });
+    const last = m.pay(order, { status: "failed", at: order.placedAt + 120_000 });
+    expect(flags(m.close())).toEqual([["PAID_ORDER_PAYMENT_FAILED", order.orderId, last.paymentId, 500_00]]);
+  });
+
+  it("flags an order marked paid with no payment attempt at all", () => {
+    const m = month();
+    const order = m.order("2026-11-10", 500_00);
+    expect(flags(m.close())).toEqual([["PAID_ORDER_NO_PAYMENT", order.orderId, "", 500_00]]);
+  });
+
+  it("does not expect money for an abandoned checkout", () => {
+    const m = month();
+    const order = m.order("2026-11-10", 500_00, { financialStatus: "pending", fulfillmentStatus: "unfulfilled", deliveryStatus: "", deliveredOn: null });
+    m.pay(order, { status: "failed" });
+    expect(flags(m.close())).toEqual([]);
+  });
+
+  it("flags the second capture of a double charge", () => {
+    const m = month();
+    const { order } = m.prepaid("2026-11-10", 500_00);
+    const second = m.pay(order, { at: order.placedAt + 300_000 });
+    m.settle(second);
+    expect(flags(m.close())).toEqual([["DUPLICATE_PAYMENT", order.orderId, second.paymentId, 500_00]]);
+  });
+
+  it.each(["first", "second"])("stays quiet when the %s charge of a pair was already refunded", (which) => {
+    const m = month();
+    const { order, payment } = m.prepaid("2026-11-10", 500_00);
+    const second = m.pay(order, { at: order.placedAt + 300_000 });
+    m.settle(second);
+    m.refund(which === "first" ? payment : second, "2026-11-12");
+    expect(flags(m.close())).toEqual([]);
+  });
+
+  it("reports only the unrefunded part of a double charge", () => {
+    const m = month();
+    const { order } = m.prepaid("2026-11-10", 500_00);
+    const second = m.pay(order, { at: order.placedAt + 300_000 });
+    m.settle(second);
+    m.refund(second, "2026-11-12", { amount: 200_00 });
+    expect(flags(m.close())).toEqual([["DUPLICATE_PAYMENT", order.orderId, second.paymentId, 300_00]]);
+  });
+
+  it("raises one exception, not two, when the refund of a double charge fails", () => {
+    const m = month();
+    const { order } = m.prepaid("2026-11-10", 500_00);
+    const second = m.pay(order, { at: order.placedAt + 300_000 });
+    m.settle(second);
+    m.refund(second, "2026-11-12", { status: "failed" });
+    expect(flags(m.close())).toEqual([["REFUND_FAILED", order.orderId, second.paymentId, 500_00]]);
+  });
+
+  it("accepts an order paid in two parts", () => {
+    const m = month();
+    const order = m.order("2026-11-10", 500_00);
+    m.settle(m.pay(order, { amount: 200_00 }));
+    m.settle(m.pay(order, { amount: 300_00, at: order.placedAt + 90_000 }));
+    expect(flags(m.close())).toEqual([]);
+  });
+
+  it.each([[450_00, 50_00], [560_00, 60_00]])("flags a capture of %i against an order of 50000", (amount, gap) => {
+    const m = month();
+    const order = m.order("2026-11-10", 500_00);
+    const payment = m.pay(order, { amount });
+    m.settle(payment);
+    expect(flags(m.close())).toEqual([["PAYMENT_AMOUNT_MISMATCH", order.orderId, payment.paymentId, gap]]);
+  });
+
+  it("flags a captured payment whose order does not exist", () => {
+    const m = month();
+    const payment = m.pay({ orderId: "PG999999", placedAt: noon("2026-11-10"), total: 500_00, gateway: "razorpay" });
+    m.settle(payment);
+    expect(flags(m.close())).toEqual([["PAYMENT_WITHOUT_ORDER", "PG999999", payment.paymentId, 500_00]]);
+  });
+
+  it("leaves a payment taken after midnight IST on the 1st to next month", () => {
+    const m = month();
+    m.pay({ orderId: "PG120001", placedAt: Date.parse("2026-11-30T20:00:00Z"), total: 500_00, gateway: "razorpay" });
+    const result = run(m.close());
+    expect(result.exceptions).toEqual([]);
+    expect(result.cleared.find((c) => c.code === "OTHER_MONTH")).toMatchObject({ count: 1, amount: 500_00 });
+  });
+
+  it("ignores free replacement orders", () => {
+    const m = month();
+    m.order("2026-11-10", 0, { method: "none", gateway: "", tags: "replacement" });
+    expect(flags(m.close())).toEqual([]);
+  });
+});
+
+describe("gateway exports cut in UTC", () => {
+  it("recognises a payout for a payment the export left out, by amount and date", () => {
+    const m = month();
+    const { order, payment } = m.prepaid("2026-11-01", 799_20);
+    m.facts.payments.splice(m.facts.payments.indexOf(payment), 1);
+    const result = run(m.close());
+    expect(result.exceptions).toEqual([]);
+    expect(result.cleared.find((c) => c.code === "INFERRED_PAYMENT")).toMatchObject({ count: 1, amount: order.total });
+  });
+
+  it("does not use an unrelated amount to excuse a missing payment", () => {
+    const m = month();
+    const { order, payment } = m.prepaid("2026-11-01", 799_20);
+    m.facts.payments.splice(m.facts.payments.indexOf(payment), 1);
+    order.total = 800_00;
+    expect(flags(m.close()).map(([type]) => type).sort()).toEqual(["PAID_ORDER_NO_PAYMENT", "SETTLEMENT_WITHOUT_PAYMENT"]);
+  });
+});
+
+describe("settlements", () => {
+  it("flags a capture that never appears in a payout", () => {
+    const m = month();
+    const order = m.order("2026-11-10", 500_00);
+    const payment = m.pay(order);
+    expect(flags(m.close())).toEqual([["PAYMENT_NOT_SETTLED", order.orderId, payment.paymentId, 500_00]]);
+  });
+
+  it("treats a capture still inside the payout window as in transit", () => {
+    const m = month();
+    const order = m.order("2026-11-30", 500_00);
+    m.pay(order);
+    const { exceptions, walk } = run(m.close());
+    expect(exceptions).toEqual([]);
+    expect(walk.inTransitGateway).toBe(500_00);
+  });
+
+  it("flags a payout that never reached the bank, net of fees", () => {
+    const m = month();
+    const { payment } = m.prepaid("2026-11-10", 500_00);
+    const facts = m.close();
+    const line = facts.settlements.find((s) => s.entityId === payment.paymentId)!;
+    facts.bank = facts.bank.filter((b) => b.ref !== line.utr);
+    expect(flags(facts)).toEqual([["SETTLEMENT_NOT_IN_BANK", "", line.settlementId, line.amount - line.fee - line.tax]]);
+  });
+
+  it("flags a payout that reached the bank short", () => {
+    const m = month();
+    const { payment } = m.prepaid("2026-11-10", 500_00);
+    const facts = m.close();
+    const line = facts.settlements.find((s) => s.entityId === payment.paymentId)!;
+    facts.bank.find((b) => b.ref === line.utr)!.amount -= 25_00;
+    expect(flags(facts)).toEqual([["BANK_CREDIT_SHORT", "", line.settlementId, 25_00]]);
+  });
+
+  it("flags the same payment paid out twice", () => {
+    const m = month();
+    const { order, payment } = m.prepaid("2026-11-10", 500_00);
+    m.settle(payment, "2026-11-15");
+    expect(flags(m.close())).toEqual([["PAYMENT_SETTLED_TWICE", order.orderId, payment.paymentId, 500_00]]);
+  });
+
+  it("flags a payout for less than the customer paid", () => {
+    const m = month();
+    const { order, payment } = m.prepaid("2026-11-10", 500_00);
+    m.facts.settlements.find((s) => s.entityId === payment.paymentId)!.amount = 480_00;
+    expect(flags(m.close())).toEqual([["SETTLEMENT_AMOUNT_MISMATCH", order.orderId, payment.paymentId, 20_00]]);
+  });
+
+  it("flags a fee well above that gateway's usual rate", () => {
+    const m = month();
+    for (let i = 0; i < 25; i++) m.prepaid("2026-11-12", 1000_00);
+    const { order, payment } = m.prepaid("2026-11-10", 1000_00);
+    const line = m.facts.settlements.find((s) => s.entityId === payment.paymentId)!;
+    line.fee = payment.fee = 50_00;
+    line.tax = payment.tax = 9_00;
+    expect(flags(m.close())).toEqual([["GATEWAY_FEE_OVERCHARGED", order.orderId, payment.paymentId, 59_00 - 23_60]]);
+  });
+
+  it("flags a bank credit no payout or remittance explains", () => {
+    const facts = month().close();
+    facts.bank.unshift({ date: "2026-11-15", narration: "NEFT/UTR999/RAZORPAY SOFTWARE PVT LTD", ref: "UTR999", amount: 900_00, balance: 0 });
+    expect(flags(facts)).toEqual([["UNMATCHED_BANK_CREDIT", "", "UTR999", 900_00]]);
+  });
+});
+
+describe("cash on delivery", () => {
+  it("flags a short remittance by AWB", () => {
+    const m = month();
+    const order = m.cod("2026-11-10", 700_00);
+    const row = m.remit(order, { remitted: 600_00 });
+    expect(flags(m.close())).toEqual([["COD_SHORT_REMITTANCE", order.orderId, row.awb, 100_00]]);
+  });
+
+  it("flags cash the courier has held longer than ten days", () => {
+    const m = month();
+    const order = m.cod("2026-11-10", 700_00);
+    expect(flags(m.close())).toEqual([["COD_NOT_REMITTED", order.orderId, "", 700_00]]);
+  });
+
+  it.each([["2026-11-22", 0], ["2026-11-21", 1]])("counts ten days from delivery on %s", (deliveredOn, count) => {
+    const m = month();
+    m.cod("2026-11-10", 700_00, { deliveredOn });
+    // The remittance file in this month reaches 9 December... for this test, 2 December.
+    m.facts.remittances.forEach((r) => (r.remittedOn = r.remittedOn > "2026-12-02" ? "2026-12-02" : r.remittedOn));
+    m.remit(m.cod("2026-11-20", 100_00), { on: "2026-12-02" });
+    expect(flags(m.close())).toHaveLength(count);
+  });
+
+  it("does not expect cash for a parcel returned to origin", () => {
+    const m = month();
+    m.cod("2026-11-10", 700_00, { deliveryStatus: "rto", deliveredOn: null });
+    const { exceptions, walk } = run(m.close());
+    expect(exceptions).toEqual([]);
+    expect(walk.inTransitCod).toBe(0);
+  });
+
+  it("flags cash remitted for an order we do not have", () => {
+    const m = month();
+    const row = m.remit(m.cod("2026-11-14", 700_00));
+    m.facts.orders.pop();
+    expect(flags(m.close())).toEqual([["COD_WITHOUT_ORDER", row.orderId, row.awb, 700_00]]);
+  });
+
+  it("flags the same order remitted twice", () => {
+    const m = month();
+    const order = m.cod("2026-11-10", 700_00);
+    m.remit(order);
+    const again = m.remit(order, { on: "2026-11-25" });
+    expect(flags(m.close())).toEqual([["COD_EXCESS_REMITTANCE", order.orderId, again.awb, 700_00]]);
+  });
+});
+
+describe("refunds and disputes", () => {
+  it("accepts a normal refund", () => {
+    const m = month();
+    const { order, payment } = m.prepaid("2026-11-10", 500_00, { financialStatus: "refunded" });
+    m.refund(payment, "2026-11-14");
+    expect(flags(m.close())).toEqual([]);
+    expect(order.financialStatus).toBe("refunded");
+  });
+
+  it("flags a failed refund", () => {
+    const m = month();
+    const { order, payment } = m.prepaid("2026-11-10", 500_00, { financialStatus: "refunded" });
+    m.refund(payment, "2026-11-14", { status: "failed" });
+    expect(flags(m.close())).toEqual([["REFUND_FAILED", order.orderId, payment.paymentId, 500_00]]);
+  });
+
+  it("forgets a failed refund once a retry goes through", () => {
+    const m = month();
+    const { payment } = m.prepaid("2026-11-10", 500_00, { financialStatus: "refunded" });
+    m.refund(payment, "2026-11-14", { status: "failed" });
+    m.refund(payment, "2026-11-16");
+    expect(flags(m.close())).toEqual([]);
+  });
+
+  it("flags an order marked refunded with no refund behind it", () => {
+    const m = month();
+    const { order, payment } = m.prepaid("2026-11-10", 500_00, { financialStatus: "refunded" });
+    expect(flags(m.close())).toEqual([["REFUND_MISSING", order.orderId, payment.paymentId, 500_00]]);
+  });
+
+  it("flags a refund marked processed that no payout deducted", () => {
+    const m = month();
+    const { order, payment } = m.prepaid("2026-11-10", 500_00, { financialStatus: "refunded" });
+    m.refund(payment, "2026-11-14", { settled: false });
+    expect(flags(m.close())).toEqual([["REFUND_NOT_IN_SETTLEMENT", order.orderId, payment.paymentId, 500_00]]);
+  });
+
+  it.each([["open", 1], ["lost", 1], ["won", 0]] as const)("handles a dispute that is %s", (status, count) => {
+    const m = month();
+    const { order, payment } = m.prepaid("2026-11-10", 500_00);
+    m.dispute(payment, "2026-11-20", status);
+    expect(flags(m.close())).toEqual(count ? [["CHARGEBACK", order.orderId, payment.paymentId, 500_00]] : []);
+  });
+
+  it("flags money deducted for a dispute we won", () => {
+    const m = month();
+    const { order, payment } = m.prepaid("2026-11-10", 500_00);
+    m.dispute(payment, "2026-11-20", "won", true);
+    expect(flags(m.close())).toEqual([["DISPUTE_WRONGLY_DEDUCTED", order.orderId, payment.paymentId, 500_00]]);
+  });
+});
+
+describe("incomplete evidence", () => {
+  it("does not call orders unpaid before any payment data has arrived", () => {
+    const m = month();
+    const facts = { ...m.close(), payments: [], settlements: [], bank: [], remittances: [] };
+    const { exceptions, walk } = run(facts);
+    expect(exceptions).toEqual([]);
+    expect(walk.received).toBe(0);
+    expect(walk.awaitingData).toBeGreaterThan(0);
+  });
+
+  it("does not call payments orphans before the order file has arrived", () => {
+    const facts = { ...month().close(), orders: [] };
+    expect(flags(facts).filter(([t]) => t === "PAYMENT_WITHOUT_ORDER")).toEqual([]);
+  });
+
+  it("counts nothing as received on the gateway's word alone", () => {
+    const facts = { ...month().close(), bank: [] };
+    const { walk, exceptions } = run(facts);
+    expect(walk.received).toBe(0);
+    expect(exceptions).toEqual([]);
+  });
+
+  it("can look back to an earlier day", () => {
+    const facts = month().close();
+    const { walk, exceptions } = run(facts, "2026-11-03");
+    expect(exceptions).toEqual([]);
+    expect(walk.expected).toBe(2 * 999_00 + 700_00);
+    expect(walk.inTransitCod).toBe(700_00);
+  });
+});
+
+describe("month after month", () => {
+  it("clears November's in-transit cash when December's files arrive", () => {
+    const m = month();
+    const late = m.cod("2026-11-29", 700_00, { deliveredOn: "2026-12-05" });
+    expect(run(m.close()).walk.inTransitCod).toBe(700_00);
+    m.remit(late, { on: "2026-12-14" });
+    const { walk, exceptions } = run(m.close());
+    expect(walk.inTransitCod).toBe(0);
+    expect(exceptions).toEqual([]);
+  });
+
+  it("keeps two months apart even when they reuse order numbers", () => {
+    const november = month().close();
+    const december = new Month("T");
+    for (const gateway of ["razorpay", "cashfree"]) {
+      december.prepaid("2026-12-02", 111_00, { gateway });
+      december.prepaid("2026-12-20", 222_00, { gateway });
+    }
+    const other = december.close();
+    // Order numbers collide by construction; gateway and payout IDs are globally unique in real life.
+    const relabel = JSON.parse(JSON.stringify(other).replaceAll("pay_T", "pay_D").replaceAll("setl_T", "setl_D")) as Facts;
+    const both = Object.fromEntries(
+      Object.keys(november).map((k) => [k, [...november[k as keyof Facts], ...relabel[k as keyof Facts]]]),
+    ) as unknown as Facts;
+    expect(flags(both)).toEqual([]);
+    const dec = reconcile(both, { period: "2026-12" });
+    expect(dec.exceptions).toEqual([]);
+    expect(dec.walk).toMatchObject({ expected: 666_00, difference: 0 });
+  });
+});
