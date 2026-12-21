@@ -6,7 +6,7 @@ For the November data pack it finds ₹1,01,930.68 missing, ₹1,85,327.35 still
 
 ![The November statement](docs/statement.png)
 
-[BUILD_LOG.md](BUILD_LOG.md) explains the decisions, the traps in the data and what is still missing.
+[Watch the 4-minute walkthrough](public/walkthrough.mp4). [BUILD_LOG.md](BUILD_LOG.md) explains the decisions, the traps in the data and what is still missing.
 
 ## What it does
 
