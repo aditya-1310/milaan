@@ -1,7 +1,7 @@
 # Milaan
 
 **Live app:** https://milaan-xi.vercel.app (sign-in needed, the password is with the reviewers)<br>
-**Video:** [4-minute walkthrough](https://milaan-xi.vercel.app/walkthrough.mp4)
+**Video:** [3-minute walkthrough](https://milaan-xi.vercel.app/walkthrough.mp4)
 
 Did every rupee reach the bank? Milaan (मिलान, "reconciling") follows each order of an online brand from checkout to the bank statement, and lists what broke on the way.
 
