@@ -71,6 +71,7 @@ select.field { padding-right: 6px; }
 
 /* Cards */
 .grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: var(--gap); align-items: stretch; }
+.grid.loose { align-items: start; }
 .span-7 { grid-column: span 7; }
 .span-5 { grid-column: span 5; }
 .span-12 { grid-column: 1 / -1; }
@@ -105,7 +106,7 @@ select.field { padding-right: 6px; }
 .work-row { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 4px; padding: 5px 8px; margin: 0 -8px; border-radius: var(--radius-control); text-decoration: none; }
 .work-row:hover { background: var(--ground); }
 .facts { display: grid; gap: 7px; }
-.facts li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; }
+.facts li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 16px; }
 
 /* Days chart */
 .days { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 0 8px; }
@@ -119,7 +120,7 @@ select.field { padding-right: 6px; }
 .fill-cod { background: #86b79d; }
 .gone { border: 1.5px dashed var(--missing); background: var(--missing-pale); }
 .days-labels { grid-column: 2; display: flex; justify-content: space-between; margin-top: 6px; font-size: 12px; color: var(--muted); }
-.days-readout { min-height: 21px; margin-top: 8px; }
+.days-readout { min-height: 21px; margin-top: 8px; white-space: normal; }
 
 /* Tables */
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
@@ -139,7 +140,9 @@ select.field { padding-right: 6px; }
 .table.clickable tbody tr { cursor: pointer; }
 .table.clickable tbody tr:hover { background: var(--ground); }
 .table .open-row { padding: 0; border: 0; background: none; font-weight: 500; text-align: left; cursor: pointer; }
+.table .kind::first-letter { text-transform: uppercase; }
 .ref { font-size: 13px; overflow-wrap: anywhere; }
+.table td.ref { white-space: nowrap; }
 .tag { display: inline-block; padding: 1px 7px; border-radius: 4px; font-size: 12px; line-height: 18px; white-space: nowrap; background: var(--raised); }
 .tag.urgent, .tag.problem { background: var(--missing-pale); color: #7d1a14; }
 .tag.working, .tag.waiting { background: var(--transit-pale); color: #6d4806; }
@@ -206,18 +209,23 @@ select.field { padding-right: 6px; }
   .shell { display: block; }
   .sidebar { position: static; height: auto; gap: 12px; padding: 14px 16px 0; }
   .nav { display: flex; overflow-x: auto; margin: 0 -16px; padding: 0 16px; scrollbar-width: none; }
-  .nav a { flex: none; }
+  .nav { gap: 0; justify-content: space-between; }
+  .nav a { flex: none; padding: 0 7px; }
+  .brand { padding: 0; }
   .scope { grid-template-columns: 1fr 1fr; padding: 0; }
   .sidebar-foot { position: absolute; top: 18px; right: 16px; padding: 0; }
   .canvas { padding: 20px 16px 40px; }
   .title-row { flex-direction: column; gap: 14px; }
   .actions { justify-content: flex-start; }
+  .actions .primary { order: -1; }
   :root { --pad: 16px; }
   .figures { grid-template-columns: 1fr 1fr; gap: 16px 0; }
   .figures > div:nth-child(3) { border-left: 0; padding-left: 0; }
-  .tabs { overflow-x: auto; max-width: 100%; }
+  .tabs { width: 100%; justify-content: space-between; }
+  .tabs button { padding: 0 8px; }
+  .toolbar select.field { width: 100%; }
   .days-plot { gap: 1px; }
-  .trail li { grid-template-columns: 14px minmax(0, 1fr) auto; }
+  .trail li { grid-template-columns: 14px minmax(0, 1fr) auto; row-gap: 0; }
   .trail time, .trail .no-date { grid-column: 2; grid-row: 2; font-size: 12px; }
   .trail .dot { grid-column: 1; grid-row: 1; }
   .trail li::before { left: 6px; }
@@ -227,6 +235,10 @@ select.field { padding-right: 6px; }
   .table.stack tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 12px var(--pad); border-top: 1px solid var(--rule); }
   .table.stack td { padding: 0 !important; border: 0; }
   .table.stack .wide { grid-column: 1 / -1; }
+  .table.stack .right { text-align: left; }
+  .table.stack td:nth-child(3), .table.stack td:nth-child(6) { text-align: right; }
+  .table.stack td:nth-child(2), .table.stack td:nth-child(3) { order: 1; }
+  .table.stack td:nth-child(5) { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }

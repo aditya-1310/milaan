@@ -23,7 +23,7 @@ export default async function FilesPage() {
         </div>
       </header>
       <Uploader />
-      <div className="grid" style={{ marginTop: 12 }}>
+      <div className="grid loose" style={{ marginTop: 12 }}>
         <section className="card span-7" aria-labelledby="history">
           <div className="card-head"><h2 id="history">Uploads</h2></div>
           {imports.length === 0 ? <div className="empty"><strong>No files yet</strong>Uploads will be listed here, and any of them can be taken back.</div> : (

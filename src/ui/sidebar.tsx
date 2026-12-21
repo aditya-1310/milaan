@@ -8,7 +8,7 @@ import { Mark } from "./mark";
 const LINKS = [
   ["/", "Statement"],
   ["/exceptions", "Exceptions"],
-  ["/trace", "Trace a payment"],
+  ["/trace", "Trace"],
   ["/files", "Files"],
   ["/events", "Live events"],
 ] as const;

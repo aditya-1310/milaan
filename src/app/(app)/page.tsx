@@ -147,7 +147,7 @@ function Statement({ walk }: { walk: Walk }) {
         <Line label="For orders from a month not loaded" amount={walk.carriedIn} />
         <Line label="Gateway fees and GST" amount={-walk.fees} />
         <Line label="Refunds to customers" amount={-walk.refunds} />
-        <Line label="Customer disputes" amount={-walk.chargebacks} />
+        <Line label="Customer disputes" amount={-walk.chargebacks} note="Deducted from payouts so far" />
         <tr className="total"><th scope="row">Should reach the bank</th><td className="num">{formatInr(walk.shouldReachBank)}</td></tr>
       </tbody>
       <tbody>
