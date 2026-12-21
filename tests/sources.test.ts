@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseSource } from "@/domain/sources";
-import { formatInr, formatPaise, parseRupees } from "@/domain/money";
-import { istDate, periodOf } from "@/domain/time";
+import { formatInr, formatPaise, parsePaise, parseRupees } from "@/domain/money";
+import { istDate, parseInstant, periodOf } from "@/domain/time";
 
 const read = (name: string) => readFileSync(`data/2026-11/${name}`, "utf8");
 
@@ -41,6 +41,18 @@ describe("reading files", () => {
     const { rows, rejected } = parseSource("refund_id,gateway,order_id,payment_id,amount,status,created_at\nr1,razorpay,PG1,pay_1,12x,processed,2026-11-05T10:43:27+05:30\nr2,razorpay,PG2,pay_2,10.00,processed,2026-11-05T10:43:27+05:30\n");
     expect(rows).toHaveLength(1);
     expect(rejected).toEqual([{ line: 2, reason: 'amount: "12x" is not an amount' }]);
+  });
+
+  it("accepts a report with no rows, because a month can have no disputes", () => {
+    expect(parseSource("dispute_id,gateway,payment_id,amount,reason,status,opened_at\n")).toMatchObject({ source: "chargebacks", rows: [], rejected: [] });
+    expect(() => parseSource("")).toThrow(/empty/);
+  });
+
+  it("reads numbers and times the way spreadsheets rewrite them", () => {
+    expect(parsePaise("49900.0")).toBe(499_00);
+    expect(() => parsePaise("49900.5")).toThrow();
+    expect(parseInstant("1793489711000")).toBe(1793489711000);
+    expect(parseInstant("2026-11-01T05:05:11.250")).toBe(Date.parse("2026-11-01T05:05:11.250+05:30"));
   });
 
   it("refuses a file it does not recognise and names the closest match", () => {

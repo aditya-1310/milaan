@@ -9,7 +9,8 @@ export function parseRupees(text: string): number {
 
 export function parsePaise(text: string): number {
   const cleaned = text.replace(/[,\s]/g, "");
-  if (!/^-?\d+$/.test(cleaned)) throw new Error(`"${text}" is not a whole number of paise`);
+  // Spreadsheets like to turn 49900 into 49900.0.
+  if (!/^-?\d+(\.0+)?$/.test(cleaned)) throw new Error(`"${text}" is not a whole number of paise`);
   return Number(cleaned);
 }
 

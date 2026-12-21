@@ -207,23 +207,24 @@ function detect(header: string[]): SourceName {
 
 type ParsedRecord = { record: Row; info: { lines: number } };
 
-function readCsv(text: string): ParsedRecord[] {
+function readCsv(text: string): { header: string[]; records: ParsedRecord[] } {
+  let header: string[] = [];
   try {
-    return parse(text, {
+    const records = parse(text, {
       bom: true, trim: true, skip_empty_lines: true, relax_column_count: true, info: true,
-      columns: (header: string[]) => header.map((h) => h.toLowerCase()),
+      columns: (names: string[]) => (header = names.map((h) => h.toLowerCase())),
     }) as unknown as ParsedRecord[];
+    return { header, records };
   } catch (error) {
     throw new UnreadableFile(`This is not a CSV we can read: ${(error as Error).message}`);
   }
 }
 
 export function parseSource(text: string): ParsedSource {
-  const records = readCsv(text);
-  const first = records[0];
-  if (!first) throw new UnreadableFile("This file has no rows.");
+  const { header, records } = readCsv(text);
+  if (!header.length) throw new UnreadableFile("This file is empty.");
 
-  const source = detect(Object.keys(first.record));
+  const source = detect(header);
   const { table, read, columns } = SOURCES[source] as Source;
   const parsed: ParsedSource = { source, table, rows: [], rejected: [] };
   for (const { record, info } of records) {

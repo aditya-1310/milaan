@@ -49,12 +49,13 @@ export function parseDate(text: string): string {
 export function parseInstant(text: string): number {
   const value = text.trim();
   if (/^\d{10}$/.test(value)) return Number(value) * 1000;
+  if (/^\d{13}$/.test(value)) return Number(value);
   if (/T.*(?:Z|[+-]\d\d:?\d\d)$/.test(value)) {
     const at = Date.parse(value);
     if (!Number.isNaN(at)) return at;
   }
-  const m = /^(.+?)[T ](\d\d):(\d\d)(?::(\d\d))?$/.exec(value);
-  if (m) return istMidnight(parseDate(m[1]!)) + ((Number(m[2]) * 60 + Number(m[3])) * 60 + Number(m[4] ?? 0)) * 1000;
+  const m = /^(.+?)[T ](\d\d):(\d\d)(?::(\d\d(?:\.\d+)?))?$/.exec(value);
+  if (m) return istMidnight(parseDate(m[1]!)) + Math.round(((Number(m[2]) * 60 + Number(m[3])) * 60 + Number(m[4] ?? 0)) * 1000);
   throw new Error(`"${text}" is not a time`);
 }
 
