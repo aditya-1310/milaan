@@ -1,4 +1,5 @@
 import "server-only";
+import { matchBankRefs } from "@/domain/bank";
 import type { Facts } from "@/domain/facts";
 import { reconcile, type Exception, type Reconciliation } from "@/domain/reconcile";
 import { addDays, previousPeriod } from "@/domain/time";
@@ -25,7 +26,8 @@ export async function loadFacts(period: string): Promise<Facts> {
   const entries = await Promise.all(
     Object.entries(TABLES).map(async ([name, table]) => [name, await query(selectSql(table), range)] as const),
   );
-  return Object.fromEntries(entries) as unknown as Facts;
+  const facts = Object.fromEntries(entries) as unknown as Facts;
+  return { ...facts, bank: matchBankRefs(facts) };
 }
 
 const cache = new Map<string, { version: number; at: number; facts: Facts; results: Map<string, Reconciliation> }>();
