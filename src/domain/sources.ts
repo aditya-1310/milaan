@@ -189,6 +189,9 @@ export interface ParsedSource {
   rejected: { line: number; reason: string }[];
 }
 
+/** Something wrong with the file as a whole, worded for the person who uploaded it. */
+export class UnreadableFile extends Error {}
+
 /** Files are recognised by their columns, because next month's may be named anything. */
 function detect(header: string[]): SourceName {
   const present = new Set(header);
@@ -198,17 +201,27 @@ function detect(header: string[]): SourceName {
   const best = ranked[0]!;
   if (best.missing.length === 0) return best.name;
   if (best.missing.length <= best.size * 0.6)
-    throw new Error(`This looks like ${SOURCES[best.name].label.toLowerCase()}, but it is missing: ${best.missing.join(", ")}.`);
-  throw new Error("This file is not recognised. Its columns do not match any report Milaan reads.");
+    throw new UnreadableFile(`This looks like ${SOURCES[best.name].label.toLowerCase()}, but it is missing: ${best.missing.join(", ")}.`);
+  throw new UnreadableFile("This file is not recognised. Its columns do not match any report Milaan reads.");
+}
+
+type ParsedRecord = { record: Row; info: { lines: number } };
+
+function readCsv(text: string): ParsedRecord[] {
+  try {
+    return parse(text, {
+      bom: true, trim: true, skip_empty_lines: true, relax_column_count: true, info: true,
+      columns: (header: string[]) => header.map((h) => h.toLowerCase()),
+    }) as unknown as ParsedRecord[];
+  } catch (error) {
+    throw new UnreadableFile(`This is not a CSV we can read: ${(error as Error).message}`);
+  }
 }
 
 export function parseSource(text: string): ParsedSource {
-  const records = parse(text, {
-    bom: true, trim: true, skip_empty_lines: true, relax_column_count: true, info: true,
-    columns: (header: string[]) => header.map((h) => h.toLowerCase()),
-  }) as unknown as { record: Row; info: { lines: number; columns: { name: string }[] | boolean } }[];
+  const records = readCsv(text);
   const first = records[0];
-  if (!first) throw new Error("This file has no rows.");
+  if (!first) throw new UnreadableFile("This file has no rows.");
 
   const source = detect(Object.keys(first.record));
   const { table, read, columns } = SOURCES[source] as Source;

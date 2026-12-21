@@ -11,9 +11,10 @@ interface Snapshot {
     byType: { type: string; gateway: string; count: number; amount: number }[];
   };
   events: { type: string; gateway: string; payment_id: string; refund_id: string | null; order_id: string; amount: number; occurred_at: string; deliveries: number }[];
-  alerts: { title: string; body: string; created_at: string; sent_at: string | null; attempts: number; last_error: string | null }[];
+  alerts: { title: string; body: string; created_at: string; sent_at: string | null; attempts: number; last_error: string | null; gave_up: boolean }[];
 }
 
+const POLL_MS = 4_000;
 const NAME: Record<string, string> = { "payment.captured": "Payment captured", "payment.failed": "Payment failed", "refund.processed": "Refund sent", "refund.failed": "Refund failed" };
 const GATEWAY: Record<string, string> = { razorpay: "Razorpay", cashfree: "Cashfree" };
 const when = (iso: string) => new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" });
@@ -29,14 +30,25 @@ export function LiveEvents({ initial, endpoint, alertsUrl }: { initial: Snapshot
     if (response?.ok) setSnapshot(await response.json());
   }
   useEffect(() => {
-    const timer = setInterval(() => document.visibilityState === "visible" && void load(), 3_000);
-    return () => clearInterval(timer);
+    let timer: ReturnType<typeof setTimeout>;
+    let stopped = false;
+    // Waits for each answer before asking again, so a slow one can never overwrite a newer one.
+    const poll = async () => {
+      if (document.visibilityState === "visible") await load();
+      if (!stopped) timer = setTimeout(poll, POLL_MS);
+    };
+    timer = setTimeout(poll, POLL_MS);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
   }, []);
 
   async function clear() {
     if (!window.confirm("Forget every webhook received so far? Uploaded files are not affected.")) return;
     setClearing(true);
-    await fetch("/api/events", { method: "DELETE" }).catch(() => null);
+    const response = await fetch("/api/events", { method: "DELETE" }).catch(() => null);
+    if (!response?.ok) window.alert("The events could not be cleared. Try again.");
     await load();
     router.refresh();
     setClearing(false);
@@ -96,7 +108,7 @@ export function LiveEvents({ initial, endpoint, alertsUrl }: { initial: Snapshot
           <section className="card" aria-labelledby="alerts">
             <div className="card-head"><h2 id="alerts">Alerts sent to the team</h2>{alertsUrl && <a className="small" href={alertsUrl} target="_blank" rel="noreferrer">Open on ntfy</a>}</div>
             {alerts.length === 0 ? <p className="muted">None yet. A failed refund or a double charge sends one straight away.</p> : (
-              <ul className="facts">{alerts.slice(0, 8).map((a, i) => <li key={i}><span>{a.title}<span className="small muted" style={{ display: "block" }}>{a.body}</span></span><span className={`tag ${a.sent_at ? "good" : "waiting"}`}>{a.sent_at ? "Sent" : a.attempts ? "Retrying" : "Queued"}</span></li>)}</ul>
+              <ul className="facts">{alerts.slice(0, 8).map((a, i) => <li key={i}><span>{a.title}<span className="small muted" style={{ display: "block" }}>{a.body}</span></span><span className={`tag ${a.sent_at ? "good" : a.gave_up ? "problem" : "waiting"}`}>{a.sent_at ? "Sent" : a.gave_up ? "Not sent" : a.attempts ? "Retrying" : "Queued"}</span></li>)}</ul>
             )}
           </section>
         </div>

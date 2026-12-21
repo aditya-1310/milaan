@@ -10,7 +10,11 @@ interface Imported { label: string; rows: number; rejected: { line: number; reas
 const describe = (r: Imported) =>
   `${r.label}: ${r.rows.toLocaleString("en-IN")} rows${r.firstDay && r.lastDay ? `, ${formatDate(r.firstDay)} to ${formatDate(r.lastDay)}` : ""}${r.rejected.length ? `. ${r.rejected.length} rows could not be read, starting at line ${r.rejected[0]!.line} (${r.rejected[0]!.reason})` : ""}`;
 
+const MAX_BYTES = 4 * 1024 * 1024;
+
 async function send(file: File): Promise<Upload> {
+  // The host refuses larger requests before our code sees them, so say it here.
+  if (file.size > MAX_BYTES) return { name: file.name, state: "failed", message: "This file is over 4 MB. Split it by date and add the parts." };
   const body = new FormData();
   body.set("file", file);
   try {
@@ -54,8 +58,8 @@ export function Uploader() {
       </div>
       {uploads.length > 0 && (
         <ul className="upload-list" aria-live="polite">
-          {uploads.map((u) => (
-            <li key={u.name}><span>{u.name}</span><span className={`tag ${u.state === "done" ? "good" : u.state === "failed" ? "problem" : "waiting"}`}>{u.state === "done" ? "Added" : u.state === "failed" ? "Not added" : "Waiting"}</span><span className="small muted">{u.message}</span></li>
+          {uploads.map((u, i) => (
+            <li key={i}><span>{u.name}</span><span className={`tag ${u.state === "done" ? "good" : u.state === "failed" ? "problem" : "waiting"}`}>{u.state === "done" ? "Added" : u.state === "failed" ? "Not added" : "Waiting"}</span><span className="small muted">{u.message}</span></li>
           ))}
         </ul>
       )}

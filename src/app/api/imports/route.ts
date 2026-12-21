@@ -1,3 +1,4 @@
+import { UnreadableFile } from "@/domain/sources";
 import { importFile, listImports } from "@/server/imports";
 import { authorised } from "@/server/session";
 
@@ -15,8 +16,7 @@ export const POST = authorised(async (request) => {
   try {
     return Response.json(await importFile(file.name.slice(0, 200), text), { status: 201 });
   } catch (error) {
-    // Problems with the file are ours to explain. Problems with the database are not the user's fault.
-    if (error instanceof Error && !("severity" in error) && !("syscall" in error)) return Response.json({ error: error.message }, { status: 422 });
+    if (error instanceof UnreadableFile) return Response.json({ error: error.message }, { status: 422 });
     throw error;
   }
 });
