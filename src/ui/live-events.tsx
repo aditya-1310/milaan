@@ -67,12 +67,12 @@ export function LiveEvents({ initial, endpoint, alertsUrl }: { initial: Snapshot
           {events.length === 0 ? <div className="empty"><strong>Nothing received yet</strong>Point the gateway, or the replay script, at the address on this page.</div> : (
             <div className="table-wrap" style={{ maxHeight: 520, overflowY: "auto" }}>
               <table className="table">
-                <thead><tr><th scope="col">Event</th><th scope="col">Order</th><th scope="col">Happened</th><th scope="col" className="right">Amount</th></tr></thead>
+                <thead><tr><th scope="col">Event</th><th scope="col">Order</th><th scope="col" className="minor">Happened</th><th scope="col" className="right">Amount</th></tr></thead>
                 <tbody>
                   {events.map((e) => (
                     <tr key={`${e.type}${e.payment_id}${e.refund_id}${e.occurred_at}`}>
                       <td>{e.type.endsWith("failed") ? <span className="tone-missing">{NAME[e.type]}</span> : NAME[e.type]}<div className="small muted ref">{GATEWAY[e.gateway]} {e.refund_id ?? e.payment_id}{e.deliveries > 1 && `, sent ${e.deliveries} times`}</div></td>
-                      <td className="ref num">{e.order_id}</td><td className="num small">{when(e.occurred_at)}</td><td className="right num">{formatInr(e.amount)}</td>
+                      <td className="ref num">{e.order_id}</td><td className="num small minor">{when(e.occurred_at)}</td><td className="right num">{formatInr(e.amount)}</td>
                     </tr>
                   ))}
                 </tbody>

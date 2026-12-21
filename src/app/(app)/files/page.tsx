@@ -29,7 +29,7 @@ export default async function FilesPage() {
           {imports.length === 0 ? <div className="empty"><strong>No files yet</strong>Uploads will be listed here, and any of them can be taken back.</div> : (
             <div className="table-wrap">
               <table className="table">
-                <thead><tr><th scope="col">File</th><th scope="col">Covers</th><th scope="col" className="right">Rows</th><th scope="col"><span className="visually-hidden">Remove</span></th></tr></thead>
+                <thead><tr><th scope="col">File</th><th scope="col" className="minor">Covers</th><th scope="col" className="right">Rows</th><th scope="col"><span className="visually-hidden">Remove</span></th></tr></thead>
                 <tbody>
                   {imports.map((i) => (
                     <tr key={i.id}>
@@ -41,7 +41,7 @@ export default async function FilesPage() {
                           </details>
                         )}
                       </td>
-                      <td className="num small">{i.firstDay && i.lastDay ? `${formatDate(i.firstDay)} to ${formatDate(i.lastDay)}` : "No rows"}</td>
+                      <td className="num small minor">{i.firstDay && i.lastDay ? `${formatDate(i.firstDay)} to ${formatDate(i.lastDay)}` : "No rows"}</td>
                       <td className="right num">{i.rows.toLocaleString("en-IN")}</td>
                       <td className="right"><RemoveUpload id={i.id} name={i.filename} /></td>
                     </tr>

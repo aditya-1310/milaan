@@ -220,6 +220,8 @@ select.field { padding-right: 6px; }
   .actions .primary { order: -1; }
   :root { --pad: 16px; }
   .figures { grid-template-columns: 1fr 1fr; gap: 16px 0; }
+  .figures small { white-space: normal; }
+  .table .minor { display: none; }
   .figures > div:nth-child(3) { border-left: 0; padding-left: 0; }
   .tabs { width: 100%; justify-content: space-between; }
   .tabs button { padding: 0 8px; }
