@@ -22,7 +22,7 @@ const event = envelope.extend({
 }).refine((e) => !e.type.startsWith("refund.") || e.data.refund_id, { message: "refund_id is required on refund events" });
 
 type Event = z.infer<typeof event>;
-export interface WebhookResponse { status: number; body: { result?: string; error?: string } }
+export interface WebhookResponse { status: number; body: { result?: string; error?: string }; alerted?: boolean }
 
 function isAuthentic(body: Buffer, signature: string | null, secret: string): boolean {
   if (!signature || !/^[0-9a-f]{64}$/i.test(signature)) return false;
@@ -30,11 +30,16 @@ function isAuthentic(body: Buffer, signature: string | null, secret: string): bo
 }
 
 async function reject(status: number, reason: string): Promise<WebhookResponse> {
-  await query(
-    `insert into webhook_rejections (reason) values ($1)
-     on conflict (day, reason) do update set count = webhook_rejections.count + 1, last_seen = now()`,
-    [reason],
-  );
+  try {
+    await query(
+      `insert into webhook_rejections (reason) values ($1)
+       on conflict (day, reason) do update set count = webhook_rejections.count + 1, last_seen = now()`,
+      [reason],
+    );
+  } catch (error) {
+    // Counting is a courtesy. A forgery is refused as a forgery even when the database is away.
+    console.error("rejected webhook not counted", error);
+  }
   return { status, body: { error: reason } };
 }
 
@@ -44,6 +49,7 @@ async function reject(status: number, reason: string): Promise<WebhookResponse> 
  */
 export async function receiveWebhook(request: Request, secret: string | undefined): Promise<WebhookResponse> {
   if (!secret) return { status: 503, body: { error: "Webhooks are not configured" } };
+  if (Number(request.headers.get("content-length")) > MAX_BODY_BYTES) return reject(413, "Body too large");
   const body = Buffer.from(await request.arrayBuffer());
   if (body.length > MAX_BODY_BYTES) return reject(413, "Body too large");
   if (!isAuthentic(body, request.headers.get("x-signature"), secret)) return reject(401, "Signature did not match");
@@ -59,7 +65,8 @@ export async function receiveWebhook(request: Request, secret: string | undefine
   if (known.success && !(TYPES as readonly string[]).includes(known.data.type)) return { status: 200, body: { result: "ignored" } };
   const parsed = event.safeParse(json);
   if (!parsed.success) return reject(400, "Signed, but missing or invalid fields");
-  return { status: 200, body: { result: (await apply(parsed.data)) ? "applied" : "already known" } };
+  const isNew = await apply(parsed.data);
+  return { status: 200, body: { result: isNew ? "applied" : "already known" }, alerted: await raiseAlert(parsed.data) };
 }
 
 /**
@@ -74,7 +81,7 @@ async function apply(e: Event): Promise<boolean> {
   const amount = Math.round(e.data.amount * 100);
   const [kind, status] = e.type.split(".") as ["payment" | "refund", string];
 
-  const [row] = await query<{ is_new: boolean; charges: number }>(
+  const [row] = await query<{ is_new: boolean }>(
     `with event as (
        insert into webhook_events (fact_key, event_id, type, gateway, payment_id, refund_id, order_id, amount, occurred_at)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -85,6 +92,7 @@ async function apply(e: Event): Promise<boolean> {
        select $4, $5, $7, $8, $11, $9, true from event where is_new and $10 = 'payment'
        on conflict (gateway, payment_id) do update set
          in_webhook = true,
+         paid_at = case when payments.status = 'failed' and excluded.status = 'captured' then excluded.paid_at else payments.paid_at end,
          status = case when payments.status = 'captured' then 'captured' else excluded.status end
      ), refund as (
        insert into refunds (gateway, refund_id, order_id, payment_id, amount, status, created_at, status_at, in_webhook)
@@ -95,18 +103,29 @@ async function apply(e: Event): Promise<boolean> {
      ), version as (
        select nextval('ledger_version') from event where is_new
      )
-     select is_new, (select count(*) from version) as bumped,
-       (select count(*) from payments where order_id = $7 and status = 'captured' and payment_id <> $5
-          and paid_at between $9::timestamptz - interval '10 days' and $9::timestamptz + interval '10 days') as charges
-     from event`,
+     select is_new, (select count(*) from version) as bumped from event`,
     [factKey, e.id, e.type, gateway, payment_id, refund_id ?? null, order_id, amount, at, kind, status],
   );
 
-  if (row!.is_new && e.type === "refund.failed")
-    await queueAlert(`refund-failed:${gateway}:${refund_id}`, `Refund failed: ${formatInr(amount)}`, `Order ${order_id}, payment ${payment_id}. The customer has not been paid back.`);
-  if (row!.is_new && e.type === "payment.captured" && order_id && row!.charges > 0)
-    await queueAlert(`double-charge:${gateway}:${payment_id}`, `Possible double charge: ${formatInr(amount)}`, `Order ${order_id} was charged again as ${payment_id}.`);
   return row!.is_new;
+}
+
+/**
+ * Runs for repeats too, and relies on the alert's own key to stay quiet. If we die after recording an
+ * event and before raising its alert, the gateway's retry raises it. Checking for a second charge only
+ * once our own is committed means that of two captures arriving together, at least one sees the other.
+ */
+async function raiseAlert({ type, created_at, data: { gateway, payment_id, refund_id, order_id, amount } }: Event): Promise<boolean> {
+  if (type === "refund.failed")
+    return queueAlert(`refund-failed:${gateway}:${refund_id}`, `Refund failed: ${formatInr(Math.round(amount * 100))}`, `Order ${order_id}, payment ${payment_id}. The customer has not been paid back.`);
+  if (type !== "payment.captured" || !order_id) return false;
+  const [extra] = await query<{ gateway: string; payment_id: string; amount: number }>(
+    `select gateway, payment_id, amount from payments
+     where order_id = $1 and status = 'captured' and paid_at between $2::timestamptz - interval '10 days' and $2::timestamptz + interval '10 days'
+     order by paid_at, payment_id offset 1`,
+    [order_id, new Date(created_at).toISOString()],
+  );
+  return extra ? queueAlert(`double-charge:${extra.gateway}:${extra.payment_id}`, `Possible double charge: ${formatInr(extra.amount)}`, `Order ${order_id} was charged again as ${extra.payment_id}.`) : false;
 }
 
 export async function webhookStats() {

@@ -92,6 +92,12 @@ describe("messy delivery", () => {
     expect(await webhookStats()).toMatchObject({ late: 1 });
   });
 
+  it("dates a payment by its capture when a failed attempt was reported first", async () => {
+    await deliver(event({ type: "payment.failed", created_at: "2026-10-31T23:58:00+05:30" }));
+    await deliver(event({ created_at: "2026-11-01T00:02:00+05:30" }));
+    expect(await query(`select status, paid_at from payments`)).toEqual([{ status: "captured", paid_at: new Date("2026-11-01T00:02:00+05:30") }]);
+  });
+
   it("does not let a late failure undo a capture", async () => {
     await deliver(event());
     await deliver(event({ type: "payment.failed", created_at: "2026-11-05T09:59:00+05:30" }));
@@ -103,5 +109,33 @@ describe("messy delivery", () => {
     const processed = event({ type: "refund.processed", created_at: "2026-11-07T10:00:00+05:30" }, { refund_id: "r1", amount: 100 });
     for (const e of swap ? [processed, failed] : [failed, processed]) await deliver(e);
     expect(await query(`select refund_id, status from refunds`)).toEqual([{ refund_id: "r1", status: "processed" }]);
+  });
+});
+
+describe("raising alerts", () => {
+  const raised = () => query<{ dedupe_key: string }>(`select dedupe_key from alerts order by 1`).then((rows) => rows.map((r) => r.dedupe_key));
+  const failedRefund = event({ type: "refund.failed" }, { refund_id: "r1" });
+
+  it("raises a failed refund once, and again if the first delivery died before saving it", async () => {
+    await deliver(failedRefund);
+    await deliver(failedRefund);
+    expect(await raised()).toEqual(["refund-failed:razorpay:r1"]);
+    await query(`delete from alerts`);
+    await deliver(failedRefund);
+    expect(await raised()).toEqual(["refund-failed:razorpay:r1"]);
+  });
+
+  it("raises a double charge once, even when both captures arrive together and repeat", async () => {
+    const first = event({}, { payment_id: "pay_1" });
+    const second = event({ created_at: "2026-11-05T10:04:00+05:30" }, { payment_id: "pay_2" });
+    await Promise.all([first, second, second, first].map((e) => deliver(e)));
+    await deliver(first);
+    expect(await raised()).toEqual(["double-charge:razorpay:pay_2"]);
+  });
+
+  it("stays quiet for ordinary payments", async () => {
+    await deliver(event());
+    await deliver(event({}, { payment_id: "pay_9", order_id: "PG9" }));
+    expect(await raised()).toEqual([]);
   });
 });
