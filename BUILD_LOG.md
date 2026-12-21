@@ -124,6 +124,6 @@ Claude Code wrote most of this code and much of the design, working from the bri
 | | Now | In real use |
 | --- | --- | --- |
 | Vercel | ₹0 (Hobby) | about ₹1,800 a month: Hobby is for non-commercial use, so a business needs Pro ($20) |
-| Neon Postgres | ₹0 (free, 0.5 GB) | ₹0 for years. A month of this size takes about 6 MB |
+| Neon Postgres | ₹0 (free, 1 GB) | ₹0 for years. A month of this size takes about 6 MB |
 | ntfy | ₹0 | ₹0 if self-hosted, or a small monthly plan for private topics |
 | AI | ₹0, the app makes no model calls | ₹0 |

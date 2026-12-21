@@ -6,7 +6,7 @@ For the November data pack it finds ₹1,01,930.68 missing, ₹1,85,327.35 still
 
 ![The November statement](docs/statement.png)
 
-[Watch the 4-minute walkthrough](public/walkthrough.mp4). [BUILD_LOG.md](BUILD_LOG.md) explains the decisions, the traps in the data and what is still missing.
+**[Open the app](https://milaan-xi.vercel.app)** or [watch the 4-minute walkthrough](https://milaan-xi.vercel.app/walkthrough.mp4). [BUILD_LOG.md](BUILD_LOG.md) explains the decisions, the traps in the data and what is still missing.
 
 ## What it does
 
