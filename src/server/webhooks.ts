@@ -113,7 +113,7 @@ export async function webhookStats() {
   const [events] = await query<{ received: number; unique: number; late: number; last_received_at: Date | null }>(
     `select coalesce(sum(deliveries), 0)::bigint as received, count(*) as unique, max(last_received_at) as last_received_at,
        count(*) filter (where occurred_at < latest_before) as late
-     from (select *, max(occurred_at) over (order by seq rows between unbounded preceding and 1 preceding) as latest_before from webhook_events) e`,
+     from (select *, max(occurred_at) over (partition by order_id order by seq rows between unbounded preceding and 1 preceding) as latest_before from webhook_events) e`,
   );
   const rejections = await query<{ reason: string; count: number; last_seen: Date }>(
     `select reason, sum(count)::bigint as count, max(last_seen) as last_seen from webhook_rejections group by reason order by 2 desc`,

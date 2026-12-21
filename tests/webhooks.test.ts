@@ -83,6 +83,15 @@ describe("messy delivery", () => {
     expect(await payments()).toHaveLength(2);
   });
 
+  it("counts an event as out of order only against its own order", async () => {
+    const at = (time: string, order_id: string) => deliver(event({ created_at: `2026-11-05T${time}:00+05:30` }, { order_id, payment_id: `pay_${order_id}_${time}` }));
+    await at("12:00", "PG1");
+    await at("11:00", "PG2");
+    expect(await webhookStats()).toMatchObject({ late: 0 });
+    await at("11:30", "PG1");
+    expect(await webhookStats()).toMatchObject({ late: 1 });
+  });
+
   it("does not let a late failure undo a capture", async () => {
     await deliver(event());
     await deliver(event({ type: "payment.failed", created_at: "2026-11-05T09:59:00+05:30" }));

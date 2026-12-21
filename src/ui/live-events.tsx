@@ -52,12 +52,12 @@ export function LiveEvents({ initial, endpoint, alertsUrl }: { initial: Snapshot
         <div className="actions"><button type="button" className="button" onClick={clear} disabled={clearing || (!stats.received && !stats.rejected)}>{clearing ? "Clearing" : "Clear events"}</button></div>
       </header>
 
-      <div className="grid">
+      <div className="grid loose">
         <section className="card span-12" aria-label="Deliveries">
           <dl className="figures num">
             <div><dt>Accepted deliveries</dt><dd>{count(stats.received)}</dd><small>With a valid signature</small></div>
             <div><dt>Repeats ignored</dt><dd>{count(stats.repeated)}</dd><small>Same event sent again</small></div>
-            <div><dt>Out of order</dt><dd>{count(stats.late)}</dd><small>Handled by event time</small></div>
+            <div><dt>Out of order</dt><dd>{count(stats.late)}</dd><small>A later event for the order came first</small></div>
             <div><dt>Rejected</dt><dd className={stats.rejected ? "tone-missing" : ""}>{count(stats.rejected)}</dd><small>{stats.rejections[0]?.reason ?? "No forged requests"}</small></div>
           </dl>
         </section>
