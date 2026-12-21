@@ -52,6 +52,8 @@ export interface Reconciliation {
   exceptions: Exception[];
   cleared: Cleared[];
   orderCount: number;
+  /** Payments the export left out, rebuilt from payouts. Tracing an order needs them too. */
+  inferred: Payment[];
   /** The last day each kind of evidence reaches. Nothing is called late beyond it. */
   coverage: Record<"payments" | "razorpay" | "cashfree" | "cod" | "bank", string | null>;
 }
@@ -674,7 +676,7 @@ export function reconcile(allFacts: Facts, options: { period: string; asOf?: str
   const urgency = { high: 0, normal: 1 };
   exceptions.sort((a, b) => urgency[a.priority] - urgency[b.priority] || b.amount - a.amount || (a.key < b.key ? -1 : 1));
   return {
-    period, asOf: options.asOf ?? null, walk, exceptions, coverage, orderCount: orders.length,
+    period, asOf: options.asOf ?? null, walk, exceptions, coverage, orderCount: orders.length, inferred: [...inferred],
     cleared: [...cleared.values()].sort((a, b) => (a.code < b.code ? -1 : 1)),
   };
 }
