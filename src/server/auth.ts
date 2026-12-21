@@ -1,9 +1,7 @@
 import "server-only";
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { query } from "./db";
 
-export const SESSION_COOKIE = "milaan_session";
-export const SESSION_HOURS = 12;
 const MAX_FAILURES = 10;
 const LOCKOUT = "15 minutes";
 
@@ -20,21 +18,4 @@ export async function checkPassword(password: string, address: string): Promise<
   if (expected && timingSafeEqual(digest(password), digest(expected))) return "ok";
   await query(`insert into login_failures (address) values ($1)`, [address]);
   return "wrong";
-}
-
-function sign(expiry: string): Buffer {
-  const secret = process.env.SESSION_SECRET;
-  if (!secret || secret.length < 32) throw new Error("SESSION_SECRET must be at least 32 characters");
-  return createHmac("sha256", secret).update(expiry).digest();
-}
-
-export async function issueSession(now = Date.now()): Promise<string> {
-  const expiry = String(now + SESSION_HOURS * 3_600_000);
-  return `${expiry}.${sign(expiry).toString("hex")}`;
-}
-
-export async function isValidSession(token: string | undefined, now = Date.now()): Promise<boolean> {
-  const [, expiry, signature] = /^(\d+)\.([0-9a-f]{64})$/.exec(token ?? "") ?? [];
-  if (!expiry || !signature || Number(expiry) <= now) return false;
-  return timingSafeEqual(sign(expiry), Buffer.from(signature, "hex"));
 }

@@ -2,8 +2,9 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { queueAlert, recentAlerts, sendDueAlerts } from "@/server/alerts";
-import { checkPassword, issueSession, isValidSession } from "@/server/auth";
+import { checkPassword } from "@/server/auth";
 import { query } from "@/server/db";
+import { issueSession, isValidSession } from "@/server/session";
 import { resetDatabase } from "./support/reset";
 
 beforeEach(resetDatabase);
