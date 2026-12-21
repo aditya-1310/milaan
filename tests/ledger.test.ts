@@ -46,6 +46,31 @@ describe("importing", () => {
     expect((await getReconciliation("2026-11")).exceptions).toHaveLength(53);
   });
 
+  it("keeps what earlier uploads said when a later, overlapping one is removed", async () => {
+    const header = "refund_id,gateway,order_id,payment_id,amount,status,created_at";
+    const line = (id: string, status: string) => `${id},razorpay,PG1,p1,10.00,${status},2026-11-05T10:00:00+05:30`;
+    await importFile("first.csv", [header, line("r1", "failed"), line("r2", "processed"), ""].join("\n"));
+    const second = await importFile("second.csv", [header, line("r1", "processed"), line("r3", "processed"), ""].join("\n"));
+    await removeImport(second.id);
+    expect(await query(`select refund_id, status from refunds order by 1`)).toEqual([{ refund_id: "r1", status: "failed" }, { refund_id: "r2", status: "processed" }]);
+  });
+
+  it("lists a file once however often it is uploaded", async () => {
+    await upload("refunds.csv");
+    await upload("refunds.csv");
+    const imports = await listImports();
+    expect(imports).toHaveLength(1);
+    await removeImport(imports[0]!.id);
+    expect(await query(`select count(*) as n from refunds`)).toEqual([{ n: 0 }]);
+  });
+
+  it("notices the very first change", async () => {
+    await query(`alter sequence ledger_version restart`);
+    expect((await getReconciliation("2026-11")).orderCount).toBe(0);
+    await upload("store_orders.csv");
+    expect((await getReconciliation("2026-11")).orderCount).toBe(5000);
+  });
+
   it("stores nothing from a file it cannot recognise", async () => {
     await expect(importFile("x.csv", "a,b\n1,2\n")).rejects.toThrow(/not recognised/);
     expect(await listImports()).toEqual([]);

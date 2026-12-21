@@ -39,12 +39,16 @@ export async function importFile(filename: string, text: string): Promise<Import
     if (lastDay === null || day > lastDay) lastDay = day;
   }
 
+  const sha256 = createHash("sha256").update(text).digest("hex");
+  const facts = JSON.stringify(rows);
   const id = await transaction(async (client) => {
     const { rows: [created] } = await client.query<{ id: number }>(
-      `insert into imports (source, filename, sha256, rows, rejected, first_day, last_day) values ($1, $2, $3, $4, $5, $6, $7) returning id`,
-      [source, filename, createHash("sha256").update(text).digest("hex"), rows.length, JSON.stringify(rejected.slice(0, MAX_REMEMBERED_REJECTIONS)), firstDay, lastDay],
+      `insert into imports (source, filename, sha256, rows, rejected, first_day, last_day, facts) values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
+      [source, filename, sha256, rows.length, JSON.stringify(rejected.slice(0, MAX_REMEMBERED_REJECTIONS)), firstDay, lastDay, facts],
     );
-    await client.query(upsertSql(TABLES[table]), [JSON.stringify(rows), created!.id]);
+    await client.query(upsertSql(TABLES[table]), [facts, created!.id]);
+    // The same file again now owns every row the first copy wrote, so the first copy has nothing left to say.
+    await client.query(`delete from imports where sha256 = $1 and id <> $2`, [sha256, created!.id]);
     return created!.id;
   });
   await query(`select nextval('ledger_version')`);
@@ -58,13 +62,20 @@ export async function listImports(): Promise<(Import & { importedAt: Date })[]> 
   return rows.map((r) => ({ ...r, label: SOURCES[r.source].label }));
 }
 
-/** Takes back everything the upload wrote. Payments and refunds that webhooks also reported stay, as the webhook left them. */
+/**
+ * Takes back everything the upload wrote, then replays the other uploads of that report so rows they
+ * share come back as they were. Payments and refunds that webhooks also reported stay.
+ */
 export async function removeImport(id: number): Promise<boolean> {
   const removed = await transaction(async (client) => {
     await client.query(`update payments set import_id = null, fee = null, tax = null, method = '' where import_id = $1 and in_webhook`, [id]);
     await client.query(`update refunds set import_id = null where import_id = $1 and in_webhook`, [id]);
     for (const table of Object.values(TABLES)) await client.query(`delete from ${table.name} where import_id = $1`, [id]);
-    return (await client.query(`delete from imports where id = $1`, [id])).rowCount === 1;
+    const { rows: [gone] } = await client.query<{ source: SourceName }>(`delete from imports where id = $1 returning source`, [id]);
+    if (!gone) return false;
+    const { rows: others } = await client.query<{ id: number; facts: string }>(`select id, facts::text from imports where source = $1 order by id`, [gone.source]);
+    for (const other of others) await client.query(upsertSql(TABLES[SOURCES[gone.source].table]), [other.facts, other.id]);
+    return true;
   });
   await query(`select nextval('ledger_version')`);
   return removed;

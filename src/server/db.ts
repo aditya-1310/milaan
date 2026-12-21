@@ -23,15 +23,17 @@ export async function query<T extends QueryResultRow>(sql: string, params: unkno
 
 export async function transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await getPool().connect();
+  let broken: Error | undefined;
   try {
     await client.query("begin");
     const result = await work(client);
     await client.query("commit");
     return result;
   } catch (error) {
-    await client.query("rollback");
+    // If the connection itself died, rolling back fails too. Keep the first error and drop the connection.
+    await client.query("rollback").catch((failure: Error) => (broken = failure));
     throw error;
   } finally {
-    client.release();
+    client.release(broken);
   }
 }

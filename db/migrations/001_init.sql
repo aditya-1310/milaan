@@ -1,5 +1,6 @@
 -- Money is integer paise. Dates are IST calendar days. Each fact keeps the upload that last wrote it.
 
+-- facts holds the rows as read, so removing an upload can restore what earlier ones said about the same rows.
 create table imports (
   id          bigint generated always as identity primary key,
   source      text not null,
@@ -9,6 +10,7 @@ create table imports (
   rejected    jsonb not null default '[]',
   first_day   date,
   last_day    date,
+  facts       jsonb not null,
   imported_at timestamptz not null default now()
 );
 
@@ -168,6 +170,7 @@ create table alerts (
 create index on alerts (next_attempt_at) where sent_at is null;
 
 create table login_failures (
+  id        bigint generated always as identity primary key,
   address   text not null,
   failed_at timestamptz not null default now()
 );

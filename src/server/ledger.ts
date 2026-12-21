@@ -31,7 +31,7 @@ export async function loadFacts(period: string): Promise<Facts> {
 const cache = new Map<string, { version: number; at: number; facts: Facts; results: Map<string, Reconciliation> }>();
 
 async function reconcileCached(period: string, asOf?: string): Promise<{ facts: Facts; result: Reconciliation }> {
-  const [row] = await query<{ version: number }>(`select last_value as version from ledger_version`);
+  const [row] = await query<{ version: number }>(`select last_value + is_called::int as version from ledger_version`);
   const version = row!.version;
   let entry = cache.get(period);
   // The time limit covers a change that bumped the version a moment before it committed.
