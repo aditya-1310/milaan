@@ -34,9 +34,13 @@ describe("following a rupee", () => {
 
   it("shows both charges and the refund of a settled double charge", () => {
     const titles = story("PG100140").map(([title]) => title);
-    expect(titles.filter((t) => t === "Payment captured")).toHaveLength(2);
-    expect(titles).toContain("Refund sent");
+    expect(titles).toEqual(expect.arrayContaining(["Payment captured", "Charged again", "Refund sent"]));
     expect(titles).toContain("Refund deducted from a payout");
+  });
+
+  it("marks a second charge as the problem only while the customer is out of pocket", () => {
+    expect(story("PG103813")).toContainEqual(["Charged again", "problem"]);
+    expect(story("PG100140")).toContainEqual(["Charged again", "done"]);
   });
 
   it("follows cash from the doorstep to the bank, and stops where the courier did", () => {

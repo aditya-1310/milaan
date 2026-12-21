@@ -28,7 +28,7 @@ export default async function TracePage({ searchParams }: { searchParams: Search
   const search = typeof q === "string" ? q.slice(0, 200) : "";
   const { facts, result } = await getFacts(period, asOf);
   const found = trace(facts, result.inferred, period, search);
-  const problems = found?.kind === "order" ? result.exceptions.filter((e) => e.orderId === found.orderId) : [];
+  const problems = result.exceptions.filter((e) => (found?.kind === "order" ? e.orderId === found.orderId : e.paymentId === found?.id || e.paymentId === found?.ref));
 
   return (
     <>
@@ -55,19 +55,25 @@ export default async function TracePage({ searchParams }: { searchParams: Search
       {found?.kind === "order" && (
         <section className="card">
           <div className="card-head"><h2>{found.orderId || "Payment with no order"}</h2><strong className="num">{found.total !== null && formatInr(found.total)}</strong></div>
-          <div style={{ marginBottom: 20 }}>
-            {problems.length ? problems.map((p) => <p key={p.key} className="tone-missing">{p.explanation}</p>) : <p>Nothing is wrong with this one.</p>}
-          </div>
+          <Verdict problems={problems} />
           <Trail steps={found.steps} />
         </section>
       )}
       {found?.kind === "transfer" && (
-        <div className="grid">
-          <section className="card span-5"><div className="card-head"><h2>{found.id}</h2></div><TransferSummary transfer={found} /></section>
+        <div className="grid loose">
+          <section className="card span-5"><div className="card-head"><h2>{found.id}</h2></div><Verdict problems={problems} /><TransferSummary transfer={found} /></section>
           <section className="card span-7"><div className="card-head"><h2>What was inside</h2></div><Contents lines={found.lines} /></section>
         </div>
       )}
     </>
+  );
+}
+
+function Verdict({ problems }: { problems: Exception[] }) {
+  return (
+    <div style={{ marginBottom: 20 }}>
+      {problems.length ? problems.map((p) => <p key={p.key} className="tone-missing">{p.explanation}</p>) : <p>Nothing is wrong with this one.</p>}
+    </div>
   );
 }
 
@@ -78,7 +84,7 @@ function Contents({ lines }: { lines: Transfer["lines"] }) {
         <thead><tr><th scope="col">Reference</th><th scope="col">Kind</th><th scope="col" className="right">Amount</th><th scope="col" className="right">Fees and GST</th></tr></thead>
         <tbody>
           {lines.map((l, i) => (
-            <tr key={i}><td className="ref">{l.reference}</td><td>{l.kind}</td><td className="right num">{formatInr(l.amount)}</td><td className="right num muted">{l.charges ? formatInr(l.charges) : "None"}</td></tr>
+            <tr key={i}><td className="ref">{l.reference}</td><td className="kind">{l.kind}</td><td className="right num">{formatInr(l.amount)}</td><td className="right num muted">{l.charges ? formatInr(l.charges) : "None"}</td></tr>
           ))}
         </tbody>
       </table>

@@ -85,6 +85,8 @@ function followOrder(facts: Facts, all: Payment[], order: Order | undefined, sin
 
   const near = (p: Payment) => !order || Math.abs(p.at - order.placedAt) < 20 * 86_400_000;
   const payments = order ? all.filter((p) => p.orderId === order.orderId && near(p)) : [single!];
+  const paidBack = facts.refunds.some((r) => r.status === "processed" && payments.some((p) => p.paymentId === r.paymentId));
+  let charged = false;
   for (const p of payments.sort((a, b) => a.at - b.at)) {
     const paidOn = istDate(p.at);
     const name = GATEWAY_NAME[p.gateway];
@@ -93,7 +95,8 @@ function followOrder(facts: Facts, all: Payment[], order: Order | undefined, sin
       steps.push({ on: paidOn, title: "Payment failed", detail: `${name} ${p.paymentId}`, amount: p.amount, state: payments.some((other) => other.status === "captured") ? "done" : "problem" });
       continue;
     }
-    steps.push({ on: paidOn, title: "Payment captured", detail: `${name} ${p.paymentId}`, amount: p.amount, state: "done" });
+    steps.push({ on: paidOn, title: charged ? "Charged again" : "Payment captured", detail: `${name} ${p.paymentId}`, amount: p.amount, state: charged && !paidBack ? "problem" : "done" });
+    charged = true;
     for (const line of lines) {
       steps.push({
         on: line.settledOn, title: `Paid out by ${name}`, amount: line.amount - line.fee - line.tax, state: "done",
