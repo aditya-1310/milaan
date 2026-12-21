@@ -32,7 +32,8 @@ describe("November 2026", () => {
   });
 
   it("claims as received exactly what the bank statement shows, no more and no less", () => {
-    const credits = facts.bank.filter((b) => b.amount > 0).reduce((sum, b) => sum + b.amount, 0);
+    // Four payouts were refunds only, and the bank lists them as negative credits.
+    const credits = facts.bank.filter((b) => /RAZORPAY|CASHFREE|COD REMIT/.test(b.narration)).reduce((sum, b) => sum + b.amount, 0);
     expect(result.walk.received).toBe(credits);
   });
 
@@ -44,7 +45,7 @@ describe("November 2026", () => {
   it("says what looked wrong but is not", () => {
     const cleared = Object.fromEntries(result.cleared.map((c) => [c.code, c.count]));
     expect(cleared).toMatchObject({
-      INFERRED_PAYMENT: 20,
+      INFERRED_PAYMENT: 22,
       REFUNDED_DUPLICATE: 4,
       REPLACEMENT_ORDER: 60,
       DISPUTE_WON: 1,

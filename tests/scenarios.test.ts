@@ -298,6 +298,7 @@ describe("refunds and disputes", () => {
   it("flags an order marked refunded with no refund behind it", () => {
     const m = month();
     const { order, payment } = m.prepaid("2026-11-10", 500_00, { financialStatus: "refunded" });
+    m.refund(m.prepaid("2026-11-10", 600_00).payment, "2026-11-12"); // so the refund register is known to be loaded
     expect(flags(m.close())).toEqual([["REFUND_MISSING", order.orderId, payment.paymentId, 500_00]]);
   });
 

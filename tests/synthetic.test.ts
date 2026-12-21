@@ -75,11 +75,13 @@ function strangeMonth(seed: number) {
   }
 
   const facts = m.close();
-  const payouts = [...new Set(facts.settlements.map((s) => s.settlementId))];
+  const net = (id: string) =>
+    facts.settlements.filter((s) => s.settlementId === id).reduce((sum, l) => sum + l.amount - l.fee - l.tax, 0);
+  // A payout of refunds alone nets negative and is carried forward, so it cannot go missing.
+  const payouts = [...new Set(facts.settlements.map((s) => s.settlementId))].filter((id) => net(id) > 0);
   const lost = payouts[int(0, payouts.length - 1)]!;
-  const lines = facts.settlements.filter((s) => s.settlementId === lost);
-  facts.bank = facts.bank.filter((b) => b.ref !== lines[0]!.utr);
-  plant("SETTLEMENT_NOT_IN_BANK", "", lost, lines.reduce((sum, l) => sum + l.amount - l.fee - l.tax, 0));
+  facts.bank = facts.bank.filter((b) => b.ref !== `UTR-${lost}`);
+  plant("SETTLEMENT_NOT_IN_BANK", "", lost, net(lost));
   return { facts, planted };
 }
 
