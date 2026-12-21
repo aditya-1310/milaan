@@ -328,6 +328,22 @@ describe("refunds and disputes", () => {
     expect(flags(m.close())).toEqual([]);
   });
 
+  it("counts only what is still owed after a smaller refund went through", () => {
+    const m = month();
+    const { order, payment } = m.prepaid("2026-11-10", 1_000_00, { financialStatus: "partially_refunded" });
+    m.refund(payment, "2026-11-12", { status: "failed" });
+    m.refund(payment, "2026-11-13", { amount: 400_00 });
+    expect(flags(m.close())).toEqual([["REFUND_FAILED", order.orderId, payment.paymentId, 600_00]]);
+  });
+
+  it("does not ask for a refund on a cancelled order the customer already won back by dispute", () => {
+    const m = month();
+    m.refund(m.prepaid("2026-11-10", 600_00, { financialStatus: "refunded" }).payment, "2026-11-12");
+    const { order, payment } = m.prepaid("2026-11-10", 500_00, { financialStatus: "voided" });
+    m.dispute(payment, "2026-11-14", "lost");
+    expect(flags(m.close())).toEqual([["CHARGEBACK", order.orderId, payment.paymentId, 500_00]]);
+  });
+
   it("ignores a failed repeat of a refund that already went through in full", () => {
     const m = month();
     const { payment } = m.prepaid("2026-11-10", 500_00, { financialStatus: "refunded" });
@@ -458,7 +474,27 @@ describe("cash orders with no delivery date", () => {
   });
 });
 
+it("does not chase a courier for a cash order that was never sent out", () => {
+  const m = month();
+  m.cod("2026-11-03", 800_00, { fulfillmentStatus: "unfulfilled", deliveryStatus: "", deliveredOn: null });
+  m.remit(m.cod("2026-11-25", 300_00), { on: "2026-12-09" });
+  const result = run(m.close());
+  expect(result.exceptions).toEqual([]);
+  expect(result.cleared.find((c) => c.code === "NOT_COLLECTIBLE")).toMatchObject({ count: 1, amount: 800_00 });
+});
+
 describe("bank narrations", () => {
+  it("does not mistake a longer reference, or a missing one, for a payout's", () => {
+    const facts = month().close();
+    const [payout] = facts.settlements;
+    const longer = { date: "2026-11-15", narration: `NEFT/${payout!.utr}9/RAZORPAY`, ref: `${payout!.utr}9`, amount: 777_00, balance: 0 };
+    const [matched] = matchBankRefs({ ...facts, bank: [longer] });
+    expect(matched!.ref).toBe(longer.ref);
+    const tax = facts.bank.find((b) => b.ref === "")!;
+    expect(matchBankRefs({ ...facts, settlements: [{ ...payout!, utr: "-" }], bank: [tax] })[0]!.ref).toBe("");
+  });
+
+
   const styles: [string, (ref: string) => string][] = [
     ["lower case", (ref) => `neft/${ref.toLowerCase()}/cashfree`],
     ["dashes", (ref) => `NEFT-${ref}-CASHFREE`],

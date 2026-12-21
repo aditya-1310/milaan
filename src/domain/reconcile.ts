@@ -260,16 +260,16 @@ export function reconcile(allFacts: Facts, options: { period: string; asOf?: str
   const refundsOf = (p: Payment) => refundsByPayment.get(keyOf(p.gateway, p.paymentId)) ?? [];
   const refundedAmount = (p: Payment) => sum(refundsOf(p).filter((r) => r.status === "processed"), (r) => r.amount);
   /**
-   * What became of a failed refund: "repaid" once later refunds cover it, or once the whole payment
-   * has gone back; "retried" when the same amount failed again, so only the last failure is reported.
+   * What the customer is still owed after a failed refund: nothing once later refunds cover it or the
+   * whole payment has gone back. When the same amount failed again, only the last failure is reported.
    */
-  const outcomeOf = (failed: Refund): "repaid" | "retried" | "owed" => {
+  const outcomeOf = (failed: Refund): { state: "repaid" | "retried" | "owed"; owed: number } => {
     const attempts = refundsByPayment.get(keyOf(failed.gateway, failed.paymentId))!;
     const later = attempts.slice(attempts.indexOf(failed) + 1);
     const payment = paymentsByKey.get(keyOf(failed.gateway, failed.paymentId));
     const paidBackSince = sum(later.filter((r) => r.status === "processed"), (r) => r.amount);
-    if (paidBackSince >= failed.amount || (payment && refundedAmount(payment) >= payment.amount)) return "repaid";
-    return later.some((r) => r.amount === failed.amount) ? "retried" : "owed";
+    if (paidBackSince >= failed.amount || (payment && refundedAmount(payment) >= payment.amount)) return { state: "repaid", owed: 0 };
+    return { state: later.some((r) => r.amount === failed.amount) ? "retried" : "owed", owed: failed.amount - paidBackSince };
   };
   const refundPeriod = (r: Refund) => {
     const payment = paymentsByKey.get(keyOf(r.gateway, r.paymentId));
@@ -321,7 +321,7 @@ export function reconcile(allFacts: Facts, options: { period: string; asOf?: str
       return;
     }
     // The failed refund is the thing to act on, so it is reported instead of the duplicate.
-    if (refundsOf(extra).some((r) => r.status === "failed" && outcomeOf(r) === "owed")) return;
+    if (refundsOf(extra).some((r) => r.status === "failed" && outcomeOf(r).state === "owed")) return;
     const refunded = owed < extra.amount ? `only ${formatInr(extra.amount - owed)} has been refunded` : "no refund has been made";
     flag("DUPLICATE_PAYMENT", {
       orderId: order.orderId, paymentId: extra.paymentId, amount: owed, since: istDate(extra.at),
@@ -436,7 +436,7 @@ export function reconcile(allFacts: Facts, options: { period: string; asOf?: str
         continue;
       }
       const neverDelivered = isCod && NOT_DELIVERING.test(order.deliveryStatus);
-      const abandoned = !isCod && order.financialStatus !== "paid" && !SENT_OUT.test(order.fulfillmentStatus);
+      const abandoned = order.financialStatus !== "paid" && !order.deliveredOn && !SENT_OUT.test(order.fulfillmentStatus);
       if (VOIDED.test(order.financialStatus) || neverDelivered || abandoned) {
         clear("NOT_COLLECTIBLE", order.total);
         continue;
@@ -572,12 +572,14 @@ export function reconcile(allFacts: Facts, options: { period: string; asOf?: str
     const { orderId, paymentId, amount, refundId } = refund;
     const madeOn = istDate(refund.at);
     if (refund.status === "failed") {
-      const outcome = outcomeOf(refund);
-      if (outcome === "repaid") clear("REFUND_RETRIED", amount);
-      if (outcome === "owed")
+      const { state, owed } = outcomeOf(refund);
+      if (state === "repaid") clear("REFUND_RETRIED", amount);
+      if (state === "owed")
         flag("REFUND_FAILED", {
-          orderId, paymentId, amount, since: madeOn,
-          explanation: `The refund of ${formatInr(amount)} (${refundId}) failed on ${formatDate(madeOn)} and was not retried, so the customer has not been paid back.`,
+          orderId, paymentId, amount: owed, since: madeOn,
+          explanation: owed === amount
+            ? `The refund of ${formatInr(amount)} (${refundId}) failed on ${formatDate(madeOn)} and was not retried, so the customer has not been paid back.`
+            : `The refund of ${formatInr(amount)} (${refundId}) failed on ${formatDate(madeOn)}. Only ${formatInr(amount - owed)} has been sent since, so the customer is still owed ${formatInr(owed)}.`,
         });
       continue;
     }
@@ -605,7 +607,8 @@ export function reconcile(allFacts: Facts, options: { period: string; asOf?: str
     for (const order of orders) {
       if (refundedOrders.has(order)) continue;
       const captured = paymentsOf.get(order)?.find(isCaptured);
-      if (captured && VOIDED.test(order.financialStatus))
+      const disputed = captured && facts.chargebacks.some((c) => c.gateway === captured.gateway && c.paymentId === captured.paymentId && c.status !== "won");
+      if (captured && !disputed && VOIDED.test(order.financialStatus))
         flag("REFUND_MISSING", {
           orderId: order.orderId, paymentId: captured.paymentId, amount: captured.amount, since: istDate(captured.at),
           explanation: `The store cancelled this order, but the customer had paid ${formatInr(captured.amount)} and no refund was ever created.`,
