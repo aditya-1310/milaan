@@ -1,12 +1,15 @@
 # Milaan
 
+**Live app:** https://milaan-xi.vercel.app (sign-in needed, the password is with the reviewers)<br>
+**Video:** [4-minute walkthrough](https://milaan-xi.vercel.app/walkthrough.mp4)
+
 Did every rupee reach the bank? Milaan (मिलान, "reconciling") follows each order of an online brand from checkout to the bank statement, and lists what broke on the way.
 
 For the November data pack it finds ₹1,01,930.68 missing, ₹1,85,327.35 still with couriers, and 53 exceptions, with ₹0.00 left unexplained.
 
 ![The November statement](docs/statement.png)
 
-**[Open the app](https://milaan-xi.vercel.app)** or [watch the 4-minute walkthrough](https://milaan-xi.vercel.app/walkthrough.mp4). [BUILD_LOG.md](BUILD_LOG.md) explains the decisions, the traps in the data and what is still missing.
+[BUILD_LOG.md](BUILD_LOG.md) explains the decisions, the traps in the data and what is still missing.
 
 ## What it does
 
