@@ -32,7 +32,10 @@ export function loadDirectory(directory: string): { facts: Facts; files: (Parsed
       const identity = JSON.stringify((IDENTITY[table] as (row: unknown) => unknown[])(row));
       const copy = REPEATABLE.has(table) ? (seen.get(identity) ?? 0) + 1 : 1;
       seen.set(identity, copy);
-      merged[table].set(`${identity}#${copy}`, row);
+      const key = `${identity}#${copy}`;
+      // As in the database: once any file says a payment was captured, it was.
+      const before = merged[table].get(key) as { status?: string } | undefined;
+      merged[table].set(key, table === "payments" && before?.status === "captured" ? { ...(row as object), status: "captured" } : row);
     }
   }
   const facts = Object.fromEntries(Object.entries(merged).map(([table, rows]) => [table, [...rows.values()]])) as unknown as Facts;
