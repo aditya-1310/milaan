@@ -8,5 +8,5 @@ export default defineConfig({
       "server-only": fileURLToPath(new URL("./tests/support/empty.ts", import.meta.url)),
     },
   },
-  test: { globalSetup: "./tests/support/postgres.ts", testTimeout: 60_000, hookTimeout: 120_000, fileParallelism: false },
+  test: { globalSetup: "./tests/support/postgres.ts", testTimeout: 60_000, hookTimeout: 120_000 },
 });
