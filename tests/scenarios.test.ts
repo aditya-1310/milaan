@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { reconcile } from "@/domain/reconcile";
+import { matchBankRefs } from "@/domain/bank";
 import type { Facts } from "@/domain/facts";
 import { Month, noon } from "./support/month";
 
@@ -149,12 +150,26 @@ describe("gateway exports cut in UTC", () => {
     expect(result.cleared.find((c) => c.code === "INFERRED_PAYMENT")).toMatchObject({ count: 1, amount: order.total });
   });
 
+  it("does not guess when the export covers the moment the order was placed", () => {
+    const m = month();
+    const order = m.order("2026-11-10", 799_20);
+    const failed = m.pay(order, { status: "failed" });
+    m.line("razorpay", "payment", "pay_unknown", 799_20, "2026-11-12");
+    expect(flags(m.close()).sort()).toEqual([
+      ["PAID_ORDER_PAYMENT_FAILED", order.orderId, failed.paymentId, 799_20],
+      ["SETTLEMENT_WITHOUT_PAYMENT", "", "pay_unknown", 799_20],
+    ]);
+  });
+
   it("does not use an unrelated amount to excuse a missing payment", () => {
     const m = month();
     const { order, payment } = m.prepaid("2026-11-01", 799_20);
     m.facts.payments.splice(m.facts.payments.indexOf(payment), 1);
     order.total = 800_00;
-    expect(flags(m.close()).map(([type]) => type).sort()).toEqual(["PAID_ORDER_NO_PAYMENT", "SETTLEMENT_WITHOUT_PAYMENT"]);
+    const result = run(m.close());
+    expect(result.exceptions).toMatchObject([{ type: "PAID_ORDER_NO_PAYMENT", orderId: order.orderId }]);
+    // This early in the month, a payout nobody recognises is for an October payment.
+    expect(result.cleared.find((c) => c.code === "CARRIED_IN")).toMatchObject({ count: 1, amount: 799_20 });
   });
 });
 
@@ -302,6 +317,75 @@ describe("refunds and disputes", () => {
     expect(flags(m.close())).toEqual([["REFUND_MISSING", order.orderId, payment.paymentId, 500_00]]);
   });
 
+  it.each([
+    ["two halves", 500_00, [250_00, 250_00]],
+    ["a larger one", 250_00, [500_00]],
+  ])("drops a failed refund once it is made good by %s", (_, attempted, repaid) => {
+    const m = month();
+    const { payment } = m.prepaid("2026-11-10", 500_00, { financialStatus: "refunded" });
+    m.refund(payment, "2026-11-12", { amount: attempted, status: "failed" });
+    for (const amount of repaid) m.refund(payment, "2026-11-13", { amount });
+    expect(flags(m.close())).toEqual([]);
+  });
+
+  it("ignores a failed repeat of a refund that already went through in full", () => {
+    const m = month();
+    const { payment } = m.prepaid("2026-11-10", 500_00, { financialStatus: "refunded" });
+    m.refund(payment, "2026-11-12");
+    m.refund(payment, "2026-11-13", { status: "failed" });
+    expect(flags(m.close())).toEqual([]);
+  });
+
+  it("still flags a failed partial refund after a different partial one went through", () => {
+    const m = month();
+    const { order, payment } = m.prepaid("2026-11-10", 500_00, { financialStatus: "partially_refunded" });
+    m.refund(payment, "2026-11-12", { amount: 100_00 });
+    m.refund(payment, "2026-11-13", { amount: 100_00, status: "failed" });
+    expect(flags(m.close())).toEqual([["REFUND_FAILED", order.orderId, payment.paymentId, 100_00]]);
+  });
+
+  it("flags refunds that add up to more than the customer paid", () => {
+    const m = month();
+    const { order, payment } = m.prepaid("2026-11-10", 500_00, { financialStatus: "refunded" });
+    m.refund(payment, "2026-11-12");
+    m.refund(payment, "2026-11-13");
+    expect(flags(m.close())).toEqual([["REFUND_EXCEEDS_PAYMENT", order.orderId, payment.paymentId, 500_00]]);
+  });
+
+  it("flags a cancelled order whose payment was kept", () => {
+    const m = month();
+    const { order, payment } = m.prepaid("2026-11-10", 500_00, { financialStatus: "voided" });
+    m.refund(m.prepaid("2026-11-10", 600_00, { financialStatus: "refunded" }).payment, "2026-11-12");
+    expect(flags(m.close())).toEqual([["REFUND_MISSING", order.orderId, payment.paymentId, 500_00]]);
+  });
+
+  it("accepts a deduction for a won dispute once it is given back", () => {
+    const m = month();
+    const { payment } = m.prepaid("2026-11-10", 500_00);
+    const dispute = m.dispute(payment, "2026-11-14", "won", true);
+    expect(flags(m.close())).toHaveLength(1);
+    m.line("razorpay", "adjustment", dispute.disputeId, 500_00, "2026-11-20");
+    expect(flags(m.close())).toEqual([]);
+  });
+
+  it("puts early deductions down to last month when last month is not loaded", () => {
+    const m = month();
+    m.refund(m.prepaid("2026-11-10", 600_00, { financialStatus: "refunded" }).payment, "2026-11-12");
+    m.dispute(m.prepaid("2026-11-10", 600_00).payment, "2026-11-14", "won");
+    m.line("razorpay", "refund", "rfnd_october", -300_00, "2026-11-04");
+    m.line("cashfree", "adjustment", "disp_october", -300_00, "2026-11-10");
+    m.line("razorpay", "adjustment", "disp_unknown", -300_00, "2026-11-25");
+    expect(flags(m.close())).toEqual([["UNKNOWN_DEDUCTION", "", "disp_unknown", 300_00]]);
+  });
+
+  it("says so when there is no register to check deductions against", () => {
+    const m = month();
+    m.line("razorpay", "adjustment", "disp_unknown", -300_00, "2026-11-25");
+    const result = run(m.close());
+    expect(result.exceptions).toEqual([]);
+    expect(result.cleared.find((c) => c.code === "UNCHECKED_DEDUCTION")).toMatchObject({ count: 1, amount: 300_00 });
+  });
+
   it("does not call a refund missing when looking back to a day before it was made", () => {
     const m = month();
     m.refund(m.prepaid("2026-11-08", 600_00).payment, "2026-11-09");
@@ -359,6 +443,41 @@ describe("incomplete evidence", () => {
     expect(exceptions).toEqual([]);
     expect(walk.expected).toBe(2 * 999_00 + 700_00);
     expect(walk.inTransitCod).toBe(700_00);
+  });
+});
+
+describe("cash orders with no delivery date", () => {
+  it("waits a month, then asks the courier", () => {
+    const m = month();
+    const lost = m.cod("2026-11-03", 700_00, { deliveryStatus: "in_transit", deliveredOn: null });
+    m.cod("2026-11-20", 400_00, { deliveryStatus: "in_transit", deliveredOn: null });
+    m.remit(m.cod("2026-11-25", 300_00), { on: "2026-12-09" });
+    const result = run(m.close());
+    expect(result.exceptions).toMatchObject([{ type: "COD_NOT_REMITTED", orderId: lost.orderId, amount: 700_00 }]);
+    expect(result.walk.inTransitCod).toBe(400_00);
+  });
+});
+
+describe("bank narrations", () => {
+  const styles: [string, (ref: string) => string][] = [
+    ["lower case", (ref) => `neft/${ref.toLowerCase()}/cashfree`],
+    ["dashes", (ref) => `NEFT-${ref}-CASHFREE`],
+    ["a bank reference first", (ref) => `NEFT/N309221/${ref}/CASHFREE`],
+    ["a suffix", (ref) => `NEFT/${ref}-1/CASHFREE`],
+    ["a cut separator", (ref) => `NEFT ${ref.replaceAll("-", "")} CASHFREE`],
+  ];
+  it.each(styles)("finds the reference written with %s", (_, write) => {
+    const facts = month().close();
+    for (const line of facts.bank) if (line.ref) Object.assign(line, { narration: write(line.ref), ref: write(line.ref).split("/")[1] ?? "" });
+    expect(flags({ ...facts, bank: matchBankRefs(facts) })).toEqual([]);
+  });
+
+  it("notices money from a known courier that no report mentions", () => {
+    const m = month();
+    m.remit(m.cod("2026-11-20", 700_00), { on: "2026-12-09" });
+    const facts = m.close();
+    facts.bank.push({ date: "2026-11-15", narration: "NEFT/X991/DELHIVERY LTD", ref: "X991", amount: 900_00, balance: 0 });
+    expect(flags(facts)).toEqual([["UNMATCHED_BANK_CREDIT", "", "X991", 900_00]]);
   });
 });
 

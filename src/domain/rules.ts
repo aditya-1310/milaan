@@ -33,6 +33,7 @@ export const RULES = rules({
   DISPUTE_WRONGLY_DEDUCTED: { group: "taken", title: "Deducted for a dispute we won", nextStep: "Ask the gateway to reverse the deduction." },
   UNKNOWN_DEDUCTION: { group: "taken", title: "Deduction nobody can explain", nextStep: "Ask the gateway what this deduction was for." },
   REFUND_AMOUNT_MISMATCH: { group: "taken", title: "Refund deducted at a different amount", nextStep: "Ask the gateway to correct the deduction." },
+  REFUND_EXCEEDS_PAYMENT: { group: "taken", title: "Refunded more than was paid", nextStep: "Check who issued the extra refund, and ask the customer to return it." },
   GATEWAY_FEE_OVERCHARGED: { group: "taken", title: "Fee above the usual rate", nextStep: "Claim the excess fee and GST from the gateway." },
 
   DUPLICATE_PAYMENT: { group: "held", title: "Customer charged twice", nextStep: "Refund the second charge.", customerHarmed: true },
@@ -54,6 +55,8 @@ export type ExceptionType = keyof typeof RULES;
 export const TERMS = {
   settlementDays: 2,
   codDays: 10,
+  /** With no delivery date to count from, cash is chased this long after the order. */
+  undeliveredDays: 30,
 };
 
 /** At or above this, an exception goes to the top of the list whatever its kind. */

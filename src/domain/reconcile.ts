@@ -67,6 +67,7 @@ const CLEARED_LABELS = {
   ORDERS_NOT_LOADED: "Payments waiting for this month's order file",
   REPLACEMENT_ORDER: "Free replacement orders, nothing to collect",
   NOT_COLLECTIBLE: "Unpaid checkouts, cancellations and returns, nothing to collect",
+  UNCHECKED_DEDUCTION: "Refunds and disputes deducted with no register loaded to check them against",
   DISPUTE_WON: "Disputes we won, nothing deducted",
   REFUND_RETRIED: "Failed refunds that went through on retry",
   COD_WITHIN_TERMS: "Cash the courier still has time to send",
@@ -77,7 +78,12 @@ const GATEWAY_NAME: Record<Gateway, string> = { razorpay: "Razorpay", cashfree: 
 const NOT_DELIVERING = /^(rto|return|cancel|lost)/;
 const VOIDED = /^(cancel|void)/;
 const SENT_OUT = /^(fulfilled|shipped|partial)/;
-const GATEWAY_OR_COURIER = /razorpay|cashfree|cod remit/i;
+const GATEWAY_OR_COD = /razorpay|cashfree|cod remit/i;
+/**
+ * How long after the 1st a payout line can still be about last month. Payments get a weekend on top
+ * of the usual terms; refunds and disputes are raised, and so deducted, long after the payment.
+ */
+const CARRY_OVER_DAYS = { payment: TERMS.settlementDays + 3, refund: 14, adjustment: 14 };
 
 const sum = <T>(items: Iterable<T>, pick: (item: T) => number) => {
   let total = 0;
@@ -214,11 +220,15 @@ export function reconcile(allFacts: Facts, options: { period: string; asOf?: str
   /**
    * Gateways cut exports on UTC days, so payments made before 05:30 IST on the 1st are absent even
    * though they were paid out. Pair such payouts with unpaid orders of the same amount and gateway
-   * placed up to three days earlier. A webhook for the payment, if we have one, makes this unnecessary.
+   * placed up to three days earlier, but only orders from before the export begins: after that, a
+   * missing payment is a finding, not a gap. A webhook for the payment makes the guess unnecessary.
    */
   function inferMissingPayments(): Set<Payment> {
     const found = new Set<Payment>();
-    const unpaid = facts.orders.filter((o) => o.method !== "cod" && o.total > 0 && !paymentsOf.get(o)?.some(isCaptured));
+    // Only exports carry fees, so a payment without one was heard of through a webhook.
+    const exportBegins = new Map<string, number>();
+    for (const p of orderOf.keys()) if (p.fee !== null && !exportBegins.has(p.gateway)) exportBegins.set(p.gateway, p.at);
+    const unpaid = facts.orders.filter((o) => o.method !== "cod" && o.total > 0 && !paymentsOf.get(o)?.some(isCaptured) && o.placedAt < (exportBegins.get(o.gateway) ?? Infinity));
     const pools = groupBy(unpaid, (o) => `${o.gateway}/${o.total}`);
     for (const line of facts.settlements) {
       if (line.type !== "payment" || paymentsByKey.has(keyOf(line.gateway, line.entityId))) continue;
@@ -249,10 +259,17 @@ export function reconcile(allFacts: Facts, options: { period: string; asOf?: str
   const refundsByPayment = groupBy(facts.refunds, (r) => keyOf(r.gateway, r.paymentId));
   const refundsOf = (p: Payment) => refundsByPayment.get(keyOf(p.gateway, p.paymentId)) ?? [];
   const refundedAmount = (p: Payment) => sum(refundsOf(p).filter((r) => r.status === "processed"), (r) => r.amount);
-  /** The next refund of the same amount on the same payment. Refunds are already in time order. */
-  const retryOf = (failed: Refund) => {
+  /**
+   * What became of a failed refund: "repaid" once later refunds cover it, or once the whole payment
+   * has gone back; "retried" when the same amount failed again, so only the last failure is reported.
+   */
+  const outcomeOf = (failed: Refund): "repaid" | "retried" | "owed" => {
     const attempts = refundsByPayment.get(keyOf(failed.gateway, failed.paymentId))!;
-    return attempts.slice(attempts.indexOf(failed) + 1).find((r) => r.amount === failed.amount);
+    const later = attempts.slice(attempts.indexOf(failed) + 1);
+    const payment = paymentsByKey.get(keyOf(failed.gateway, failed.paymentId));
+    const paidBackSince = sum(later.filter((r) => r.status === "processed"), (r) => r.amount);
+    if (paidBackSince >= failed.amount || (payment && refundedAmount(payment) >= payment.amount)) return "repaid";
+    return later.some((r) => r.amount === failed.amount) ? "retried" : "owed";
   };
   const refundPeriod = (r: Refund) => {
     const payment = paymentsByKey.get(keyOf(r.gateway, r.paymentId));
@@ -304,7 +321,7 @@ export function reconcile(allFacts: Facts, options: { period: string; asOf?: str
       return;
     }
     // The failed refund is the thing to act on, so it is reported instead of the duplicate.
-    if (refundsOf(extra).some((r) => r.status === "failed" && !retryOf(r))) return;
+    if (refundsOf(extra).some((r) => r.status === "failed" && outcomeOf(r) === "owed")) return;
     const refunded = owed < extra.amount ? `only ${formatInr(extra.amount - owed)} has been refunded` : "no refund has been made";
     flag("DUPLICATE_PAYMENT", {
       orderId: order.orderId, paymentId: extra.paymentId, amount: owed, since: istDate(extra.at),
@@ -360,8 +377,9 @@ export function reconcile(allFacts: Facts, options: { period: string; asOf?: str
   function reconcileCod(order: Order, rows: CodRemittance[]) {
     const last = rows.at(-1);
     if (!last) {
-      const due = order.deliveredOn && addDays(order.deliveredOn, TERMS.codDays);
-      if (!due || !isOverdue(due, coverage.cod)) {
+      const placedOn = istDate(order.placedAt);
+      const due = order.deliveredOn ? addDays(order.deliveredOn, TERMS.codDays) : addDays(placedOn, TERMS.undeliveredDays);
+      if (!isOverdue(due, coverage.cod)) {
         walk.inTransitCod += order.total;
         clear("COD_WITHIN_TERMS", order.total);
         return;
@@ -369,7 +387,9 @@ export function reconcile(allFacts: Facts, options: { period: string; asOf?: str
       walk.missing += order.total;
       flag("COD_NOT_REMITTED", {
         orderId: order.orderId, amount: order.total, since: due,
-        explanation: `Delivered on ${formatDate(order.deliveredOn!)}, so the courier owed us ${formatInr(order.total)} by ${formatDate(due)}, and no remittance up to ${formatDate(coverage.cod!)} includes it.`,
+        explanation: order.deliveredOn
+          ? `Delivered on ${formatDate(order.deliveredOn)}, so the courier owed us ${formatInr(order.total)} by ${formatDate(due)}, and no remittance up to ${formatDate(coverage.cod!)} includes it.`
+          : `Sent out for an order of ${formatDate(placedOn)} and still not marked delivered, and no remittance up to ${formatDate(coverage.cod!)} includes its ${formatInr(order.total)}.`,
       });
       return;
     }
@@ -491,7 +511,7 @@ export function reconcile(allFacts: Facts, options: { period: string; asOf?: str
   function checkPaymentLine(line: SettlementLine) {
     const payment = paymentsByKey.get(keyOf(line.gateway, line.entityId));
     if (!payment) {
-      if (isFromUnloadedMonth(addDays(line.settledOn, -TERMS.settlementDays))) {
+      if (isFromUnloadedMonth(addDays(line.settledOn, -CARRY_OVER_DAYS.payment))) {
         walk.carriedIn += line.amount;
         clear("CARRIED_IN", line.amount);
         return;
@@ -525,17 +545,24 @@ export function reconcile(allFacts: Facts, options: { period: string; asOf?: str
         orderId: refund.orderId, paymentId: refund.paymentId, amount: Math.abs(deducted - refund.amount), since: line.settledOn,
         explanation: `The refund ${refund.refundId} was for ${formatInr(refund.amount)}, but ${sender} deducted ${formatInr(deducted)} in ${line.settlementId}.`,
       });
-    if (dispute?.status === "won")
-      flag("DISPUTE_WRONGLY_DEDUCTED", {
-        orderId: paymentsByKey.get(keyOf(dispute.gateway, dispute.paymentId))?.orderId, paymentId: dispute.paymentId, amount: deducted, since: line.settledOn,
-        explanation: `We won dispute ${dispute.disputeId}, but ${sender} still deducted ${formatInr(deducted)} for it in ${line.settlementId}.`,
-      });
+    if (dispute?.status === "won") {
+      // Some gateways deduct first and give it back after we win. Only what they still hold matters.
+      const [first, ...others] = linesFor("adjustment", dispute.gateway, dispute.disputeId);
+      const held = -sum([first!, ...others], (l) => l.amount);
+      if (line === first && held > 0)
+        flag("DISPUTE_WRONGLY_DEDUCTED", {
+          orderId: paymentsByKey.get(keyOf(dispute.gateway, dispute.paymentId))?.orderId, paymentId: dispute.paymentId, amount: held, since: line.settledOn,
+          explanation: `We won dispute ${dispute.disputeId}, but ${sender} deducted ${formatInr(held)} for it in ${line.settlementId} and has not given it back.`,
+        });
+    }
 
     const register = line.type === "refund" ? facts.refunds : facts.chargebacks;
-    if (refund || dispute || !register.length || isFromUnloadedMonth(addDays(line.settledOn, -TERMS.settlementDays))) return;
+    if (refund || dispute) return;
+    if (!register.length) return clear("UNCHECKED_DEDUCTION", deducted);
+    if (isFromUnloadedMonth(addDays(line.settledOn, -CARRY_OVER_DAYS[line.type]))) return clear("CARRIED_IN", deducted);
     flag("UNKNOWN_DEDUCTION", {
       paymentId: line.entityId, amount: Math.abs(deducted), since: line.settledOn,
-      explanation: `${sender} deducted ${formatInr(deducted)} in ${line.settlementId} for ${line.entityId}, which is not in our ${line.type === "refund" ? "refund" : "chargeback"} register.`,
+      explanation: `${sender} ${deducted > 0 ? "deducted" : "added"} ${formatInr(Math.abs(deducted))} in ${line.settlementId} for ${line.entityId}, which is not in our ${line.type === "refund" ? "refund" : "chargeback"} register.`,
     });
   }
 
@@ -545,9 +572,9 @@ export function reconcile(allFacts: Facts, options: { period: string; asOf?: str
     const { orderId, paymentId, amount, refundId } = refund;
     const madeOn = istDate(refund.at);
     if (refund.status === "failed") {
-      const retry = retryOf(refund);
-      if (retry?.status === "processed") clear("REFUND_RETRIED", amount);
-      if (!retry)
+      const outcome = outcomeOf(refund);
+      if (outcome === "repaid") clear("REFUND_RETRIED", amount);
+      if (outcome === "owed")
         flag("REFUND_FAILED", {
           orderId, paymentId, amount, since: madeOn,
           explanation: `The refund of ${formatInr(amount)} (${refundId}) failed on ${formatDate(madeOn)} and was not retried, so the customer has not been paid back.`,
@@ -561,14 +588,32 @@ export function reconcile(allFacts: Facts, options: { period: string; asOf?: str
         explanation: `The refund of ${formatInr(amount)} (${refundId}) is marked processed, but no payout deducted it, so there is no proof the customer received it.`,
       });
   }
+  for (const [key, refunds] of refundsByPayment) {
+    const payment = paymentsByKey.get(key);
+    if (!payment || paymentPeriod(payment) !== period) continue;
+    const processed = refunds.filter((r) => r.status === "processed");
+    const excess = refundedAmount(payment) - payment.amount;
+    if (excess > 0)
+      flag("REFUND_EXCEEDS_PAYMENT", {
+        orderId: payment.orderId, paymentId: payment.paymentId, amount: excess, since: istDate(processed.at(-1)!.at),
+        explanation: `The customer paid ${formatInr(payment.amount)} and got ${formatInr(payment.amount + excess)} back in ${processed.length === 1 ? "one refund" : `${processed.length} refunds`}, which is ${formatInr(excess)} too much.`,
+      });
+  }
   if (facts.refunds.length) {
     // The store's status is as of its export, so a refund made after the day we look back to still accounts for it.
     const refundedOrders = new Set(allFacts.refunds.map((r) => orderNear(r.orderId, r.at)));
     for (const order of orders) {
-      if (!/refunded$/.test(order.financialStatus) || refundedOrders.has(order)) continue;
+      if (refundedOrders.has(order)) continue;
+      const captured = paymentsOf.get(order)?.find(isCaptured);
+      if (captured && VOIDED.test(order.financialStatus))
+        flag("REFUND_MISSING", {
+          orderId: order.orderId, paymentId: captured.paymentId, amount: captured.amount, since: istDate(captured.at),
+          explanation: `The store cancelled this order, but the customer had paid ${formatInr(captured.amount)} and no refund was ever created.`,
+        });
+      if (!/refunded$/.test(order.financialStatus)) continue;
       const partly = order.financialStatus !== "refunded";
       flag("REFUND_MISSING", {
-        orderId: order.orderId, paymentId: paymentsOf.get(order)?.find(isCaptured)?.paymentId, amount: order.total, since: istDate(order.placedAt),
+        orderId: order.orderId, paymentId: captured?.paymentId, amount: order.total, since: istDate(order.placedAt),
         explanation: `The store shows this order as ${partly ? "partly refunded" : "refunded"}, but no refund was ever created for it${partly ? `, and up to ${formatInr(order.total)} may be owed` : ""}.`,
       });
     }
@@ -657,8 +702,10 @@ export function reconcile(allFacts: Facts, options: { period: string; asOf?: str
     });
   }
 
+  const couriers = [...new Set(facts.remittances.map((r) => r.courier.toLowerCase()))].filter(Boolean);
+  const isFromGatewayOrCourier = (narration: string) => GATEWAY_OR_COD.test(narration) || couriers.some((name) => narration.toLowerCase().includes(name));
   for (const line of facts.bank) {
-    if (line.amount <= 0 || periodOf(line.date) !== period || !GATEWAY_OR_COURIER.test(line.narration)) continue;
+    if (line.amount <= 0 || periodOf(line.date) !== period || !isFromGatewayOrCourier(line.narration)) continue;
     if (payouts.has(line.ref) || transfers.has(line.ref)) continue;
     const reportReaches = /razorpay/i.test(line.narration) ? coverage.razorpay : /cashfree/i.test(line.narration) ? coverage.cashfree : coverage.cod;
     if (reportReaches === null || line.date > reportReaches) continue;
