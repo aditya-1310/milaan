@@ -57,3 +57,7 @@ export function parseInstant(text: string): number {
   if (m) return istMidnight(parseDate(m[1]!)) + ((Number(m[2]) * 60 + Number(m[3])) * 60 + Number(m[4] ?? 0)) * 1000;
   throw new Error(`"${text}" is not a time`);
 }
+
+/** `2026-11` -> `November 2026` */
+export const formatMonth = (period: string) =>
+  new Date(`${period}-01T00:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
